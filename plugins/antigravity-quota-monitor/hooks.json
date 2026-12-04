@@ -1,0 +1,18 @@
+{
+  "antigravity-quota-sync": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python ../../antigravity_monitor.py --hook",
+        "timeout": 5
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python ../../antigravity_monitor.py --hook",
+        "timeout": 5
+      }
+    ]
+  }
+}

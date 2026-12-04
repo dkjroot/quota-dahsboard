@@ -36,6 +36,42 @@ Sign in to Codex with ChatGPT. On Windows the dashboard looks for `codex.exe` on
 
 The dashboard uses `quota-data/codex.json` when present. Otherwise it asks your installed Codex CLI for the account's main Codex quota. The [Codex App Server quota read](https://developers.openai.com/codex/app-server/#6-rate-limits-chatgpt) contacts OpenAI through your existing Codex login. The dashboard does not open auth files, conversation logs or session databases. It shows the quota windows returned for your account and leaves missing windows blank.
 
+### Antigravity
+
+`antigravity_monitor.py` reads your local Antigravity language server (`GetUserStatus`) using the `ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CSRF_TOKEN` environment variables and writes `quota-data/antigravity.json`. It only writes the observation timestamp and window percentages/reset times — no account details or tokens.
+
+Run it once from an Antigravity terminal (or any shell with those environment variables set):
+
+**Windows (PowerShell)**
+
+```powershell
+py -3 antigravity_monitor.py
+```
+
+**Linux**
+
+```bash
+python3 antigravity_monitor.py
+```
+
+To keep polling in the background, pass `--interval` in seconds (stop with `Ctrl+C`), and pass `--data-dir` (or set `QUOTA_DASHBOARD_DATA_DIR`) if your snapshot directory is elsewhere. Use `--model-filter` (for example `--model-filter gemini`) if you only want to track one model pool; otherwise it reports the highest usage across active pools.
+
+**Windows (PowerShell)**
+
+```powershell
+py -3 antigravity_monitor.py --interval 60
+```
+
+**Linux**
+
+```bash
+python3 antigravity_monitor.py --interval 60
+```
+
+To have Antigravity update the snapshot automatically on session start and after each turn, copy `plugins/antigravity-quota-monitor/` into `~/.gemini/config/plugins/antigravity-quota-monitor/` and point the command in its `hooks.json` at your checkout's `antigravity_monitor.py` (see `plugins/antigravity-quota-monitor/README.md`).
+
+Note: Antigravity's local `GetUserStatus` response only exposes one active quota window (`remainingFraction` and `resetTime`) per model pool rather than separate five-hour and weekly counters at the same time. Resets within five hours map to the five-hour window (leaving weekly blank), and resets between five hours and seven days map to the weekly window.
+
 ### Plug in another monitor
 
 Have each monitor write its quota snapshot into `quota-data/` at the project root. Use `--data-dir` followed by a directory path to put them somewhere else. The dashboard rereads them on every check. Antigravity and Claude Code show **Waiting for monitor** until their files appear.
