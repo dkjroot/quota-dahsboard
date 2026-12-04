@@ -1,0 +1,11 @@
+{
+  "name": "antigravity-quota-monitor",
+  "displayName": "Antigravity Quota Monitor",
+  "description": "Syncs local Antigravity quota usage to the Quota Dashboard via lifecycle hooks and an on-demand refresh skill.",
+  "version": "1.0.0",
+  "suggestedPrompts": [
+    "Refresh my Antigravity quota snapshot for the dashboard",
+    "Check whether my Antigravity quota snapshot is up to date",
+    "Sync only my Gemini model pool quota to the dashboard"
+  ]
+}
