@@ -19,7 +19,7 @@ From the project directory, run the command for your system.
 **Windows (PowerShell)**
 
 ```powershell
-py -3 app.py
+.\run.ps1
 ```
 
 **Linux**
