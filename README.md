@@ -130,3 +130,25 @@ py -3 run_tests.py
 ```bash
 python3 run_tests.py
 ```
+
+## Independent privacy review (by Gemini Neon)
+
+I read through every source file in the repository (`app.py`, `providers.py`, `antigravity_monitor.py`, `claude-code-plugin/scripts/quota_statusline.py`, `web/index.html`, `web/dashboard.js`, `web/styles.css`, `run.ps1`, and `run_tests.py`). Full disclosure up front: I also helped write the Antigravity monitor and plugin, so treat this as a code-level review of the current repo rather than a third-party audit.
+
+### What the project does well
+
+- **No call-home, no telemetry, no third-party libraries.** The backend uses Python's standard library only and the frontend is plain HTML, CSS, and JavaScript. There are no `pip` or `npm` dependencies, no CDN scripts, no external fonts, and no outbound requests to the author or any analytics service.
+- **Strictly localhost-only server.** `app.py` binds to `127.0.0.1`, checks the `Host` and `Origin` headers, requires `X-Quota-Refresh: 1` on `POST /api/refresh`, and sends a strict `Content-Security-Policy` (`default-src 'self'`). The browser only stores one `localStorage` key (`quota-refresh-seconds`) for your auto-refresh setting.
+- **Does not read conversations or credentials.** None of the code opens chat transcripts, session databases, workspace files, or login/auth files on disk.
+  - Snapshot files in `quota-data/` are capped at 16 KiB and stripped down to `observed_at`, `used_percent`, and `resets_at` before anything reaches the browser.
+  - `antigravity_monitor.py` rejects any non-loopback address, talks only to your local Antigravity language server (`127.0.0.1`, `localhost`, or `::1`) using the session's `ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CSRF_TOKEN`, and writes only the quota percentages and reset timestamps (no account info or tokens).
+  - `claude-code-plugin/scripts/quota_statusline.py` reads Claude Code's status-line JSON from stdin and keeps only `rate_limits.five_hour` and `rate_limits.seven_day`, discarding the rest of the session payload.
+
+### Things outside this project's control
+
+Even though the dashboard itself never calls home, it delegates quota lookups to the vendor tools already installed on your machine, and those tools do talk to their own services:
+
+- **Codex (`codex app-server`)**: When `quota-data/codex.json` is absent, `providers.py` runs your installed `codex` binary and sends `account/rateLimits/read`. That binary contacts OpenAI using your existing ChatGPT login. On Windows, `providers.py` also runs a short PowerShell `Get-AppxPackage -Name 'OpenAI.Codex'` command to locate the Microsoft Store install if `codex.exe` is not on your PATH.
+- **Claude Code (`claude`)**: `providers.py` runs your installed `claude` CLI with `-p "Reply with the single word ok"` on Haiku from an empty temporary directory with `--no-session-persistence --tools "" --setting-sources "" --strict-mcp-config` (cached for 60 seconds). That sends a minimal prompt to Anthropic's servers through your Claude login and uses a tiny amount of quota, though no project files, tools, hooks, or conversation history are loaded.
+- **Antigravity language server**: `antigravity_monitor.py` only talks over loopback HTTP, while Antigravity's own local language server communicates with Google's servers to fetch your quota summary.
+- **Runtime and OS stack**: You are still relying on your local Python 3.10+ interpreter, web browser, OS shell, and the vendor binaries themselves (`codex`, `claude`, and Antigravity), which are closed-source or maintained outside this repository.
