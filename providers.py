@@ -7,6 +7,7 @@ from pathlib import Path
 from queue import Empty, Queue
 import shutil
 import subprocess
+import tempfile
 from threading import Thread
 import time
 
@@ -155,6 +156,59 @@ def find_windows_codex_desktop():
     except (OSError, subprocess.SubprocessError, UnicodeError):
         return None
     return result.stdout.strip() or None
+
+
+CLAUDE_WINDOWS = {"five_hour": "five_hour", "seven_day": "weekly"}
+CLAUDE_COMMAND = [
+    "-p", "Reply with the single word ok", "--output-format", "stream-json", "--verbose",
+    "--model", "haiku", "--no-session-persistence", "--tools", "", "--setting-sources", "",
+    "--strict-mcp-config",
+]
+MAX_CLAUDE_OUTPUT = 1_048_576
+
+
+def normalize_claude(output):
+    """Read the quota windows from the CLI's stream-json rate limit event."""
+    windows = None
+    for line in output.splitlines():
+        try:
+            message = json.loads(line)
+            info = message["rate_limit_info"]["unifiedWindows"]
+        except (ValueError, TypeError, KeyError):
+            continue
+        if message.get("type") == "rate_limit_event" and isinstance(info, dict):
+            windows = info
+    if windows is None:
+        raise SourceError("Claude Code did not report quota. Check that you are signed in with a Claude.ai plan.")
+
+    result = dict.fromkeys(CLAUDE_WINDOWS.values())
+    for source, name in CLAUDE_WINDOWS.items():
+        entry = windows.get(source)
+        if isinstance(entry, dict) and type(entry.get("utilization")) in (int, float):
+            result[name] = quota_window(round(entry["utilization"] * 100, 2), entry.get("resetsAt"))
+    return {"observed_at": int(time.time()), "windows": result}
+
+
+def claude_snapshot(executable, timeout=60):
+    """Ask the Claude Code CLI for quota with one minimal Haiku request.
+
+    Returns None when the CLI is not installed.
+    """
+    executable = executable or shutil.which("claude")
+    if not executable:
+        return None
+    launch_options = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+    try:
+        with tempfile.TemporaryDirectory() as empty_directory:
+            result = subprocess.run(
+                [executable, *CLAUDE_COMMAND], cwd=empty_directory, stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=timeout, **launch_options,
+            )
+        return normalize_claude(result.stdout[:MAX_CLAUDE_OUTPUT].decode("utf-8", "replace"))
+    except subprocess.TimeoutExpired:
+        raise SourceError("The Claude Code quota request timed out.") from None
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        raise SourceError("Could not read quota data from the Claude Code CLI.") from None
 
 
 def codex_snapshot(executable):

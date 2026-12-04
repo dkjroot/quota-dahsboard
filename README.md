@@ -38,32 +38,28 @@ The dashboard uses `quota-data/codex.json` when present. Otherwise it asks your 
 
 ### Claude Code
 
-There's a Claude Code plugin in `claude-code-plugin/` that fills in the Claude Code card. Claude Code hands its status line command the five-hour and weekly usage after each response, and the plugin's script copies just those percentages and reset times into `quota-data/claude-code.json`. It needs a Claude.ai Pro or Max login, since API-key sessions don't report quota. It needs Python 3.10 or newer on your PATH too, and it never reads your conversations.
+Sign in to Claude Code with a Claude.ai Pro or Max account. API-key logins don't report quota. The dashboard finds `claude` on your PATH (add `--claude` followed by the quoted path to the executable if it's elsewhere) and asks it for your quota with one tiny Haiku request, the same way it asks Codex. Nothing else is loaded for that request: no tools, no settings, no hooks and no project files, and it runs from an empty temporary folder. It never reads your credentials or conversations. It works the same whether you normally use the desktop app or the terminal.
 
-Inside Claude Code, add this project as a plugin marketplace and install the plugin. Run it from anywhere, using the path to your copy of the project.
+Each request spends a few thousand Haiku tokens, which counts against your quota a very small amount. The dashboard asks at most once a minute, so Refresh within a minute of the last check reuses that reading. If `claude` isn't installed or the request fails, it falls back to `quota-data/claude-code.json` when that exists, and otherwise shows the problem.
 
-```text
-/plugin marketplace add C:\path\to\quota-dahsboard
-/plugin install quota-dashboard@quota-dashboard
-/quota-dashboard:setup C:\path\to\quota-dahsboard\quota-data
-```
+#### Optional: status line plugin
 
-On Linux use paths like `/home/you/quota-dahsboard` and `/home/you/quota-dahsboard/quota-data`.
+If you'd rather not spend any quota on checking, there's a Claude Code plugin in `claude-code-plugin/`. It's a status line script that copies the five-hour and weekly numbers Claude Code already has into `quota-data/claude-code.json`. It only runs in the terminal `claude` app, not the desktop app, and only updates after each reply, so it's only as fresh as your last message. It needs Python 3.10 or newer on your PATH.
 
-The setup command adds a `statusLine` entry to your `~/.claude/settings.json` (it asks first if you already have one). If you'd rather do it by hand, the entry looks like this, with your own paths.
+Add this to `~/.claude/settings.json` (on Windows that's `C:\Users\you\.claude\settings.json`) with your own paths.
 
 ```json
 "statusLine": {
   "type": "command",
-  "command": "python \"/path/to/quota_statusline.py\" --data-dir \"/path/to/quota-data\""
+  "command": "python \"/path/to/claude-code-plugin/scripts/quota_statusline.py\" --data-dir \"/path/to/quota-data\""
 }
 ```
 
-On Windows, use `py -3` in place of `python` if that's what works for you. Send a message in Claude Code and the card fills in. The status line shows a short `5h 24% | wk 41%` too. The dashboard only updates when Claude Code does, so the reading is as old as your last message.
+On Windows, use `py -3` in place of `python` and forward slashes in the paths. The dashboard prefers a live reading from the CLI whenever it can get one, so the file only matters as the fallback.
 
 ### Plug in another monitor
 
-Have each monitor write its quota snapshot into `quota-data/` at the project root. Use `--data-dir` followed by a directory path to put them somewhere else. The dashboard rereads them on every check. Antigravity and Claude Code show **Waiting for monitor** until their files appear (the Claude Code plugin above writes its own).
+Have each monitor write its quota snapshot into `quota-data/` at the project root. Use `--data-dir` followed by a directory path to put them somewhere else. The dashboard rereads them on every check. Antigravity shows **Waiting for monitor** until its file appears. Claude Code is read live as described above, and its file is the fallback.
 
 | Service | Filename |
 | --- | --- |

@@ -8,9 +8,10 @@ from pathlib import Path
 from threading import Lock
 import time
 
-from providers import SourceError, codex_snapshot, read_source
+from providers import SourceError, claude_snapshot, codex_snapshot, read_source
 
 
+CLAUDE_CACHE_SECONDS = 60
 ROOT = Path(__file__).resolve().parent
 SERVICES = {"codex": "Codex", "antigravity": "Antigravity", "claude-code": "Claude Code"}
 ASSETS = {
@@ -21,12 +22,30 @@ ASSETS = {
 
 
 class Dashboard:
-    def __init__(self, data_dir, codex):
+    def __init__(self, data_dir, codex, claude=None):
         self.data_dir = data_dir
         self.codex = codex
+        self.claude = claude
+        self.claude_cache = None
         self.previous = {}
         self.result = None
         self.lock = Lock()
+
+    def read_claude(self):
+        """Ask the Claude Code CLI, at most once a minute, else use the plugin's file."""
+        if self.claude_cache and time.monotonic() - self.claude_cache[0] < CLAUDE_CACHE_SECONDS:
+            return self.claude_cache[1]
+        try:
+            snapshot = claude_snapshot(self.claude)
+        except SourceError:
+            snapshot = read_source(self.data_dir, "claude-code")
+            if snapshot is None:
+                raise
+            return snapshot
+        if snapshot is None:
+            return read_source(self.data_dir, "claude-code")
+        self.claude_cache = (time.monotonic(), snapshot)
+        return snapshot
 
     def refresh(self):
         previous_result = self.result
@@ -37,7 +56,10 @@ class Dashboard:
             for key, name in SERVICES.items():
                 fallback = partial(codex_snapshot, self.codex) if key == "codex" else None
                 try:
-                    snapshot = read_source(self.data_dir, key, fallback)
+                    if key == "claude-code":
+                        snapshot = self.read_claude()
+                    else:
+                        snapshot = read_source(self.data_dir, key, fallback)
                     message = None
                     status = "available" if snapshot else "waiting"
                     self.previous[key] = snapshot
@@ -96,12 +118,12 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(json.dumps(self.server.dashboard.refresh()).encode("utf-8"), "application/json")
 
 
-def create_server(port, data_dir, codex=None):
+def create_server(port, data_dir, codex=None, claude=None):
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     server.local_hosts = {f"{host}:{server.server_port}" for host in ("127.0.0.1", "localhost")}
     if server.server_port == 80:
         server.local_hosts.update(("127.0.0.1", "localhost"))
-    server.dashboard = Dashboard(data_dir, codex)
+    server.dashboard = Dashboard(data_dir, codex, claude)
     return server
 
 
@@ -110,9 +132,10 @@ def main():
     parser.add_argument("--port", type=int, default=8866)
     parser.add_argument("--data-dir", type=Path, default=ROOT / "quota-data")
     parser.add_argument("--codex", help="path to the Codex executable")
+    parser.add_argument("--claude", help="path to the Claude Code executable")
     args = parser.parse_args()
 
-    with create_server(args.port, args.data_dir, args.codex) as server:
+    with create_server(args.port, args.data_dir, args.codex, args.claude) as server:
         print(f"Quota Dashboard: http://127.0.0.1:{server.server_port}", flush=True)
         try:
             server.serve_forever()
