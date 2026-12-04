@@ -28,7 +28,9 @@ From the project directory, run the command for your system.
 python3 app.py
 ```
 
-Open [the dashboard](http://127.0.0.1:8866) in your browser. Click **Refresh** to check now, or set **Auto-refresh** in the page. It checks every two minutes by default while the page is open and remembers your setting in that browser. Use `--port` if you need a different port. The server listens on your own machine.
+Open [the dashboard](http://127.0.0.1:8866) in your browser. **Auto-refresh** checks every six hours while the page is open. Pick a shorter interval and it will switch back to every six hours six hours after you picked it, even if you close the tab. **Off** stays off until you change it. Tabs reuse the last check while it's still within the selected interval. Click **Refresh** to check now.
+
+Use `--port` if you need a different port. The server listens on your own machine. With the dashboard closed, leaving the server running makes no quota requests on its own. Separate monitors and plugins have their own schedules.
 
 ### Codex
 
@@ -130,6 +132,8 @@ py -3 run_tests.py
 ```bash
 python3 run_tests.py
 ```
+
+If you have Node.js installed, run `node --test tests/test_refresh_schedule.js` to check the browser's refresh schedule with a simulated clock.
 
 ## Independent privacy review (by Gemini Neon)
 

@@ -6,7 +6,11 @@ const windowTemplate = document.querySelector("#window-template");
 const refreshButton = document.querySelector("#refresh");
 const interval = document.querySelector("#interval");
 const statusLine = document.querySelector("#check-status");
+const preferenceLine = document.querySelector("#refresh-preference");
 const preferenceKey = "quota-refresh-seconds";
+const defaultSeconds = Number(interval.querySelector("option[selected]").value);
+const overrideMs = 6 * 60 * 60 * 1000;
+const supportedSeconds = new Set([...interval.options].map(option => Number(option.value)));
 const labels = { five_hour: "5-hour window", weekly: "Weekly window" };
 const statusLabels = {
   available: "Snapshot available",
@@ -20,6 +24,8 @@ const timestampFormat = new Intl.DateTimeFormat(undefined, {
 const percentFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
 let timer;
 let refreshing = false;
+let lastCheck = null;
+let preference = readPreference();
 
 function renderWindow(label, windowData) {
   const section = windowTemplate.content.firstElementChild.cloneNode(true);
@@ -75,29 +81,64 @@ function renderService(service) {
   return card;
 }
 
-function scheduleRefresh() {
-  clearTimeout(timer);
-  const seconds = Number(interval.value);
-  if (!refreshing && seconds > 0) timer = setTimeout(refresh, seconds * 1000);
+function readPreference() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(preferenceKey));
+    if (saved === 0 || saved?.seconds === 0) return { seconds: 0 };
+    if (supportedSeconds.has(saved?.seconds) && saved.seconds !== defaultSeconds
+        && Number.isFinite(saved.expiresAt) && saved.expiresAt > Date.now()) return saved;
+  } catch {
+    // Expired or unreadable storage uses the default.
+  }
+  return null;
 }
 
-async function refresh() {
+function activePreference(now) {
+  if (preference?.expiresAt <= now) preference = null;
+  return preference ?? { seconds: defaultSeconds };
+}
+
+function scheduleRefresh() {
+  clearTimeout(timer);
+  const now = Date.now();
+  const { seconds, expiresAt } = activePreference(now);
+  interval.value = String(seconds);
+  preferenceLine.hidden = expiresAt === undefined;
+  if (expiresAt !== undefined) {
+    preferenceLine.textContent = `Returns to every 6 hours · ${timestampFormat.format(expiresAt)}`;
+  }
+  if (refreshing || lastCheck === null || seconds === 0) return;
+  const nextCheck = lastCheck + seconds * 1000;
+  if (nextCheck <= now) {
+    void refresh(false);
+  } else {
+    timer = setTimeout(scheduleRefresh, Math.min(nextCheck, expiresAt ?? Infinity) - now);
+  }
+}
+
+async function refresh(manual) {
   if (refreshing) return;
   clearTimeout(timer);
   refreshing = true;
   refreshButton.disabled = true;
   statusLine.textContent = "Checking quotas…";
   try {
+    const headers = { "X-Quota-Refresh": "1" };
+    if (!manual) {
+      headers["X-Quota-Max-Age"] = String(activePreference(Date.now()).seconds || defaultSeconds);
+    }
     const response = await fetch("/api/refresh", {
       method: "POST",
-      headers: { "X-Quota-Refresh": "1" },
+      headers,
       signal: AbortSignal.timeout(25_000),
     });
     if (!response.ok) throw new Error("Refresh failed");
     const data = await response.json();
     services.replaceChildren(...data.services.map(renderService));
+    lastCheck = data.checked_at * 1000;
     statusLine.textContent = `Last checked · ${timestampFormat.format(data.checked_at * 1000)}`;
   } catch {
+    lastCheck = Date.now();
     statusLine.textContent = services.childElementCount
       ? "Refresh failed. Showing the previous check."
       : "Could not reach the dashboard server. Try Refresh.";
@@ -108,20 +149,27 @@ async function refresh() {
   }
 }
 
-try {
-  const saved = localStorage.getItem(preferenceKey);
-  if ([...interval.options].some(option => option.value === saved)) interval.value = saved;
-} catch {
-  // The control also works when browser storage is unavailable.
-}
-
 interval.addEventListener("change", () => {
+  const seconds = Number(interval.value);
+  preference = seconds === defaultSeconds ? null : {
+    seconds, expiresAt: seconds === 0 ? undefined : Date.now() + overrideMs,
+  };
   try {
-    localStorage.setItem(preferenceKey, interval.value);
+    if (preference) localStorage.setItem(preferenceKey, JSON.stringify(preference));
+    else localStorage.removeItem(preferenceKey);
   } catch {
     // Use the selection for this page.
   }
   scheduleRefresh();
 });
-refreshButton.addEventListener("click", refresh);
-refresh();
+window.addEventListener("storage", event => {
+  if (event.key !== preferenceKey && event.key !== null) return;
+  preference = readPreference();
+  scheduleRefresh();
+});
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) scheduleRefresh();
+});
+refreshButton.addEventListener("click", () => refresh(true));
+scheduleRefresh();
+refresh(false);

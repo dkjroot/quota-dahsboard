@@ -61,6 +61,7 @@ button { border: 1px solid #ccc8ff; color: #191535; background: #ccc8ff; font-we
 button:hover:not(:disabled) { background: #e2dfff; }
 button:disabled { cursor: wait; opacity: .65; }
 .dashboard-status { padding: 1.25rem 0; color: var(--muted); font-size: .875rem; }
+.refresh-preference { margin: -.65rem 0 1.25rem; color: var(--muted); font-size: .875rem; }
 .services { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem; }
 
 .service {

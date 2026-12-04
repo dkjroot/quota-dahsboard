@@ -12,6 +12,7 @@ from providers import SourceError, claude_snapshot, codex_snapshot, read_source
 
 
 CLAUDE_CACHE_SECONDS = 60
+MAX_AUTO_REFRESH_SECONDS = 6 * 60 * 60
 ROOT = Path(__file__).resolve().parent
 SERVICES = {"codex": "Codex", "antigravity": "Antigravity", "claude-code": "Claude Code"}
 ASSETS = {
@@ -47,11 +48,15 @@ class Dashboard:
         self.claude_cache = (time.monotonic(), snapshot)
         return snapshot
 
-    def refresh(self):
+    def refresh(self, max_age=0):
         previous_result = self.result
         with self.lock:
             if self.result is not previous_result:
                 return self.result
+            if max_age and self.result is not None:
+                age = time.time() - self.result["checked_at"]
+                if 0 <= age < max_age:
+                    return self.result
             services = []
             for key, name in SERVICES.items():
                 fallback = partial(codex_snapshot, self.codex) if key == "codex" else None
@@ -115,7 +120,15 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path != "/api/refresh":
             self.respond(b"Page not found", "text/plain", 404)
         else:
-            self.respond(json.dumps(self.server.dashboard.refresh()).encode("utf-8"), "application/json")
+            max_age = self.headers.get("X-Quota-Max-Age", "0")
+            if not max_age.isascii() or not max_age.isdecimal() or len(max_age) > 5:
+                self.respond(b"Invalid refresh interval", "text/plain", 400)
+                return
+            seconds = int(max_age)
+            if seconds != 0 and not 30 <= seconds <= MAX_AUTO_REFRESH_SECONDS:
+                self.respond(b"Invalid refresh interval", "text/plain", 400)
+                return
+            self.respond(json.dumps(self.server.dashboard.refresh(seconds)).encode("utf-8"), "application/json")
 
 
 def create_server(port, data_dir, codex=None, claude=None):

@@ -133,6 +133,23 @@ class DashboardTests(unittest.TestCase):
             live.assert_not_called()
         self.assertEqual(service["snapshot"], REPORT)
 
+    def test_automatic_refresh_reuses_recent_result_and_manual_bypasses_it(self):
+        dashboard = Dashboard(self.data, None)
+        with (
+            patch("app.codex_snapshot", return_value=REPORT) as live,
+            patch("app.time.time", return_value=OBSERVED) as clock,
+        ):
+            first = dashboard.refresh(max_age=21600)
+            clock.return_value += 21599
+            self.assertIs(dashboard.refresh(max_age=21600), first)
+            live.assert_called_once()
+            clock.return_value += 1
+            second = dashboard.refresh(max_age=21600)
+            self.assertEqual(second["checked_at"], OBSERVED + 21600)
+            self.assertEqual(live.call_count, 2)
+            self.assertIsNot(dashboard.refresh(), second)
+            self.assertEqual(live.call_count, 3)
+
     def test_partial_updates_and_errors_are_isolated(self):
         self.write("antigravity")
         dashboard = Dashboard(self.data, None)
@@ -168,8 +185,13 @@ class DashboardTests(unittest.TestCase):
                 headers = {"X-Quota-Refresh": "1"}
                 self.assertEqual(request("POST", "/api/refresh", headers | {"Host": "other.test"})[0], 403)
                 self.assertEqual(request("POST", "/api/refresh", headers | {"Origin": "https://other.test"})[0], 403)
+                auto_headers = headers | {"X-Quota-Max-Age": "21600"}
+                self.assertEqual(request("POST", "/api/refresh", headers | {"X-Quota-Max-Age": "21601"})[0], 400)
                 self.assertEqual(json.loads(request("POST", "/api/refresh", headers)[1])["services"][2]["status"], "waiting")
                 self.write("claude-code")
+                automatic = request("POST", "/api/refresh", auto_headers)
+                self.assertEqual(automatic[0], 200)
+                self.assertEqual(json.loads(automatic[1])["services"][2]["status"], "waiting")
                 status, payload = request("POST", "/api/refresh", headers)
                 self.assertEqual(status, 200)
                 self.assertEqual(json.loads(payload)["services"][2]["snapshot"], REPORT)
