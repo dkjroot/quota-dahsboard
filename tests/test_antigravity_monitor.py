@@ -15,7 +15,11 @@ from providers import read_snapshot
 OBSERVED = int(datetime(2026, 12, 4, 12, 0, 0, tzinfo=timezone.utc).timestamp())
 
 
-def make_payload(models):
+def make_summary_payload(groups):
+    return {"response": {"groups": groups}}
+
+
+def make_user_status_payload(models):
     return {
         "userStatus": {
             "email": "private@example.test",
@@ -28,14 +32,44 @@ def make_payload(models):
 
 
 class AntigravityNormalizeTests(unittest.TestCase):
-    def test_converts_remaining_fraction_and_classifies_five_hour_window(self):
-        payload = make_payload([
+    def test_normalizes_both_five_hour_and_weekly_from_quota_summary(self):
+        payload = make_summary_payload([
             {
-                "label": "Gemini 4 Neon (High)",
-                "quotaInfo": {
-                    "remainingFraction": 0.58,
-                    "resetTime": "2026-12-04T15:00:00Z",
-                },
+                "displayName": "Gemini Models",
+                "buckets": [
+                    {
+                        "bucketId": "gemini-weekly",
+                        "displayName": "Weekly Limit Remaining",
+                        "window": "weekly",
+                        "remainingFraction": 0.815,
+                        "resetTime": "2026-12-10T12:00:00Z",
+                    },
+                    {
+                        "bucketId": "gemini-5h",
+                        "displayName": "Five Hour Limit Remaining",
+                        "window": "5h",
+                        "remainingFraction": 0.58,
+                        "resetTime": "2026-12-04T15:00:00Z",
+                    },
+                ],
+            },
+            {
+                "displayName": "Claude and GPT models",
+                "buckets": [
+                    {
+                        "bucketId": "3p-weekly",
+                        "displayName": "Weekly Limit Remaining",
+                        "window": "weekly",
+                        "remainingFraction": 0.65,
+                        "resetTime": "2026-12-09T12:00:00Z",
+                    },
+                    {
+                        "bucketId": "3p-5h",
+                        "displayName": "Five Hour Limit Remaining",
+                        "window": "5h",
+                        "remainingFraction": 1,
+                    },
+                ],
             },
         ])
         snapshot = monitor.normalize_antigravity(payload, observed_at=OBSERVED)
@@ -43,39 +77,46 @@ class AntigravityNormalizeTests(unittest.TestCase):
             "observed_at": OBSERVED,
             "windows": {
                 "five_hour": {"used_percent": 42, "resets_at": OBSERVED + 3 * 3600},
-                "weekly": None,
+                "weekly": {"used_percent": 35, "resets_at": OBSERVED + 5 * 86400},
             },
         })
 
-    def test_classifies_weekly_window_and_handles_zero_and_hundred_percent(self):
-        payload = make_payload([
+        gemini_only = monitor.normalize_antigravity(
+            payload, observed_at=OBSERVED, model_filter="gemini"
+        )
+        self.assertEqual(gemini_only["windows"], {
+            "five_hour": {"used_percent": 42, "resets_at": OBSERVED + 3 * 3600},
+            "weekly": {"used_percent": 18.5, "resets_at": OBSERVED + 6 * 86400},
+        })
+
+        claude_only = monitor.normalize_antigravity(
+            payload, observed_at=OBSERVED, model_filter="claude"
+        )
+        self.assertEqual(claude_only["windows"], {
+            "five_hour": {"used_percent": 0, "resets_at": None},
+            "weekly": {"used_percent": 35, "resets_at": OBSERVED + 5 * 86400},
+        })
+
+    def test_summary_handles_zero_hundred_and_ignores_unknown_windows(self):
+        payload = make_summary_payload([
             {
-                "label": "Gemini 4 Carbon (Low)",
-                "quotaInfo": {
-                    "remainingFraction": 1.0,
-                    "resetTime": "2026-12-04T14:00:00Z",
-                },
-            },
-            {
-                "label": "Weekly Pool",
-                "quotaInfo": {
-                    "remainingFraction": 0.0,
-                    "resetTime": "2026-12-10T12:00:00Z",
-                },
-            },
+                "displayName": "Gemini Models",
+                "buckets": [
+                    {"bucketId": "g-5h", "window": "5h", "remainingFraction": 1.0},
+                    {"bucketId": "g-weekly", "window": "weekly", "remainingFraction": 0.0, "resetTime": "2026-12-10T12:00:00Z"},
+                    {"bucketId": "g-monthly", "window": "monthly", "remainingFraction": 0.1},
+                    {"bucketId": "g-bad", "window": "5h", "remainingFraction": True},
+                ],
+            }
         ])
         snapshot = monitor.normalize_antigravity(payload, observed_at=OBSERVED)
-        self.assertEqual(snapshot["windows"]["five_hour"], {
-            "used_percent": 0,
-            "resets_at": OBSERVED + 2 * 3600,
-        })
-        self.assertEqual(snapshot["windows"]["weekly"], {
-            "used_percent": 100,
-            "resets_at": OBSERVED + 6 * 86400,
+        self.assertEqual(snapshot["windows"], {
+            "five_hour": {"used_percent": 0, "resets_at": None},
+            "weekly": {"used_percent": 100, "resets_at": OBSERVED + 6 * 86400},
         })
 
-    def test_picks_highest_usage_pool_and_supports_model_filter(self):
-        payload = make_payload([
+    def test_legacy_user_status_fallback_classifies_windows_and_filters(self):
+        payload = make_user_status_payload([
             {
                 "label": "Gemini 4 Neon (Medium)",
                 "quotaInfo": {
@@ -90,23 +131,30 @@ class AntigravityNormalizeTests(unittest.TestCase):
                     "resetTime": "2026-12-04T16:30:00Z",
                 },
             },
+            {
+                "label": "Weekly Pool",
+                "quotaInfo": {
+                    "remainingFraction": 0.0,
+                    "resetTime": "2026-12-10T12:00:00Z",
+                },
+            },
         ])
         all_pools = monitor.normalize_antigravity(payload, observed_at=OBSERVED)
-        self.assertEqual(all_pools["windows"]["five_hour"], {
-            "used_percent": 65,
-            "resets_at": OBSERVED + 4 * 3600 + 1800,
+        self.assertEqual(all_pools["windows"], {
+            "five_hour": {"used_percent": 65, "resets_at": OBSERVED + 4 * 3600 + 1800},
+            "weekly": {"used_percent": 100, "resets_at": OBSERVED + 6 * 86400},
         })
 
         gemini_only = monitor.normalize_antigravity(
             payload, observed_at=OBSERVED, model_filter="gemini"
         )
-        self.assertEqual(gemini_only["windows"]["five_hour"], {
-            "used_percent": 18.5,
-            "resets_at": OBSERVED + 3 * 3600,
+        self.assertEqual(gemini_only["windows"], {
+            "five_hour": {"used_percent": 18.5, "resets_at": OBSERVED + 3 * 3600},
+            "weekly": None,
         })
 
     def test_skips_missing_or_invalid_readings_without_fabricating_zero(self):
-        payload = make_payload([
+        payload = make_user_status_payload([
             {"label": "No Quota"},
             {"label": "Missing Remaining", "quotaInfo": {"resetTime": "2026-12-04T15:00:00Z"}},
             {"label": "Bool Remaining", "quotaInfo": {"remainingFraction": True, "resetTime": "2026-12-04T15:00:00Z"}},
@@ -129,25 +177,35 @@ class AntigravityPublishTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.data = Path(temporary.name)
 
-    def test_collects_from_local_rpc_writes_dashboard_compatible_snapshot_without_pii(self):
-        payload = make_payload([
+    def test_collects_both_windows_from_quota_summary_rpc(self):
+        payload = make_summary_payload([
             {
-                "label": "Gemini 4 Neon (Medium)",
-                "quotaInfo": {
-                    "remainingFraction": 0.72,
-                    "resetTime": "2026-12-04T15:30:00Z",
-                },
+                "displayName": "Gemini Models",
+                "buckets": [
+                    {
+                        "bucketId": "gemini-5h",
+                        "window": "5h",
+                        "remainingFraction": 0.72,
+                        "resetTime": "2026-12-04T15:30:00Z",
+                    },
+                    {
+                        "bucketId": "gemini-weekly",
+                        "window": "weekly",
+                        "remainingFraction": 0.45,
+                        "resetTime": "2026-12-10T12:00:00Z",
+                    },
+                ],
             }
         ])
-        seen_headers = {}
+        seen = {}
 
         class FakeLS(BaseHTTPRequestHandler):
             def log_message(self, *args):
                 pass
 
             def do_POST(self):
-                seen_headers["path"] = self.path
-                seen_headers["csrf"] = self.headers.get("x-codeium-csrf-token")
+                seen["path"] = self.path
+                seen["csrf"] = self.headers.get("x-codeium-csrf-token")
                 body = json.dumps(payload).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
@@ -169,21 +227,74 @@ class AntigravityPublishTests(unittest.TestCase):
                 server.shutdown()
                 thread.join(timeout=2)
 
-        self.assertEqual(seen_headers["path"], monitor.RPC_PATH)
-        self.assertEqual(seen_headers["csrf"], "test-csrf-token")
+        self.assertEqual(seen["path"], monitor.QUOTA_SUMMARY_RPC_PATH)
+        self.assertEqual(seen["csrf"], "test-csrf-token")
         snapshot_path = self.data / "antigravity.json"
         raw = snapshot_path.read_text(encoding="utf-8")
-        self.assertNotIn("private@example.test", raw)
-        self.assertNotIn("Private User", raw)
         self.assertNotIn("test-csrf-token", raw)
         self.assertEqual(read_snapshot(snapshot_path), result)
+        self.assertEqual(result["windows"], {
+            "five_hour": {"used_percent": 28, "resets_at": OBSERVED + 3 * 3600 + 1800},
+            "weekly": {"used_percent": 55, "resets_at": OBSERVED + 6 * 86400},
+        })
+
+    def test_falls_back_to_user_status_when_quota_summary_returns_404(self):
+        legacy = make_user_status_payload([
+            {
+                "label": "Gemini 4 Neon (Medium)",
+                "quotaInfo": {
+                    "remainingFraction": 0.72,
+                    "resetTime": "2026-12-04T15:30:00Z",
+                },
+            }
+        ])
+        paths = []
+
+        class FakeLegacyLS(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                paths.append(self.path)
+                if self.path == monitor.QUOTA_SUMMARY_RPC_PATH:
+                    self.send_response(404)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                body = json.dumps(legacy).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        with HTTPServer(("127.0.0.1", 0), FakeLegacyLS) as server:
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                with patch("antigravity_monitor.time.time", return_value=OBSERVED):
+                    result = monitor.collect_once(
+                        self.data,
+                        ls_address=f"127.0.0.1:{server.server_port}",
+                        csrf_token="test-csrf-token",
+                    )
+            finally:
+                server.shutdown()
+                thread.join(timeout=2)
+
+        self.assertEqual(paths, [monitor.QUOTA_SUMMARY_RPC_PATH, monitor.USER_STATUS_RPC_PATH])
+        raw = (self.data / "antigravity.json").read_text(encoding="utf-8")
+        self.assertNotIn("private@example.test", raw)
+        self.assertNotIn("Private User", raw)
+        self.assertEqual(result["windows"]["five_hour"]["used_percent"], 28)
+        self.assertIsNone(result["windows"]["weekly"])
 
     def test_failed_collection_leaves_previous_snapshot_intact(self):
         previous = {
             "observed_at": OBSERVED,
             "windows": {
                 "five_hour": {"used_percent": 30, "resets_at": OBSERVED + 3600},
-                "weekly": None,
+                "weekly": {"used_percent": 15, "resets_at": OBSERVED + 6 * 86400},
             },
         }
         monitor.write_snapshot(self.data, previous)

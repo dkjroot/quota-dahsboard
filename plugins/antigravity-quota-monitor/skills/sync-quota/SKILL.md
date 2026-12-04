@@ -10,10 +10,12 @@ Antigravity quota snapshot for the local Quota Dashboard.
 
 ## How it works
 
-The monitor queries the local Antigravity language server (`GetUserStatus`) over
-loopback HTTP using `ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CSRF_TOKEN`, then
-atomically writes `antigravity.json` (strictly `observed_at` and `windows`, no
-account identifiers or credentials) into the dashboard's `quota-data/` directory.
+The monitor queries the local Antigravity language server's quota-only endpoint
+(`RetrieveUserQuotaSummary`, falling back to `GetUserStatus` if unavailable)
+over loopback HTTP using `ANTIGRAVITY_LS_ADDRESS` and
+`ANTIGRAVITY_CSRF_TOKEN`, then atomically writes `antigravity.json` (strictly
+`observed_at` and `windows`, no account identifiers or credentials) into the
+dashboard's `quota-data/` directory.
 
 ## Commands
 
@@ -36,12 +38,10 @@ Optional flags:
 - `--model-filter <text>` — track a specific model pool (for example `gemini` or `claude`).
 - `--interval <seconds>` — keep polling until stopped with `Ctrl+C`.
 
-## Window mapping note
+## Window mapping
 
-Antigravity's local `GetUserStatus` endpoint exposes one active `quotaInfo`
-(`remainingFraction` and `resetTime`) per model pool rather than separate
-five-hour and weekly counters at the same time:
-- Resets within 5 hours map to `five_hour` (and `weekly` is `null`).
-- Resets between 5 hours and 7 days map to `weekly` (and `five_hour` is `null`).
-- Across multiple model pools in the same window, the monitor reports the
-  highest `used_percent` so the dashboard reflects the tightest remaining pool.
+- `window: "5h"` buckets map to `five_hour`.
+- `window: "weekly"` buckets map to `weekly`.
+- Across multiple model pools (e.g. Gemini and Claude/GPT), the monitor reports
+  the highest `used_percent` per window so the dashboard reflects the tightest
+  remaining pool.

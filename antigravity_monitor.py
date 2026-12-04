@@ -17,8 +17,11 @@ ROOT = Path(__file__).resolve().parent
 DEFAULT_DATA_DIR = ROOT / "quota-data"
 SNAPSHOT_NAME = "antigravity.json"
 MAX_SNAPSHOT_BYTES = 16_384
-RPC_PATH = "/exa.language_server_pb.LanguageServerService/GetUserStatus"
+QUOTA_SUMMARY_RPC_PATH = "/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary"
+USER_STATUS_RPC_PATH = "/exa.language_server_pb.LanguageServerService/GetUserStatus"
+RPC_PATH = QUOTA_SUMMARY_RPC_PATH
 
+SUMMARY_WINDOWS = {"5h": "five_hour", "weekly": "weekly"}
 CLOCK_SKEW_SECONDS = 300
 FIVE_HOUR_MAX_SECONDS = 5 * 3600 + CLOCK_SKEW_SECONDS
 WEEKLY_MAX_SECONDS = 7 * 86400 + 3600
@@ -27,6 +30,10 @@ LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
 class MonitorError(Exception):
     """A safe, user-facing collection error without private source data."""
+
+
+class UnsupportedEndpointError(MonitorError):
+    """Raised when the local language server does not implement an RPC."""
 
 
 def parse_ls_address(address):
@@ -83,15 +90,11 @@ def classify_window(resets_at, observed_at):
     return None
 
 
-def matches_filter(entry, model_filter):
+def matches_text_filter(values, model_filter):
     if not model_filter:
         return True
     needle = model_filter.lower()
-    for field in ("label", "modelId"):
-        value = entry.get(field)
-        if isinstance(value, str) and needle in value.lower():
-            return True
-    return False
+    return any(isinstance(value, str) and needle in value.lower() for value in values)
 
 
 def pick_stricter(current, candidate):
@@ -107,9 +110,47 @@ def pick_stricter(current, candidate):
     return current
 
 
-def normalize_antigravity(payload, observed_at=None, model_filter=None):
-    if not isinstance(payload, dict):
-        raise MonitorError("Antigravity returned an unexpected response.")
+def normalize_quota_summary(payload, observed_at=None, model_filter=None):
+    now = int(time.time()) if observed_at is None else int(observed_at)
+    if now <= 0:
+        raise MonitorError("Invalid observation timestamp.")
+
+    container = payload.get("response") if isinstance(payload.get("response"), dict) else payload
+    groups = container.get("groups") if isinstance(container, dict) else None
+    if not isinstance(groups, list):
+        raise MonitorError("Antigravity quota summary is unavailable.")
+
+    windows = {"five_hour": None, "weekly": None}
+    for group in groups:
+        if not isinstance(group, dict):
+            continue
+        group_name = group.get("displayName")
+        buckets = group.get("buckets")
+        if not isinstance(buckets, list):
+            continue
+        for bucket in buckets:
+            if not isinstance(bucket, dict):
+                continue
+            if not matches_text_filter(
+                (group_name, bucket.get("bucketId"), bucket.get("displayName")),
+                model_filter,
+            ):
+                continue
+            raw_window = bucket.get("window")
+            window_name = SUMMARY_WINDOWS.get(raw_window.lower()) if isinstance(raw_window, str) else None
+            if window_name is None:
+                continue
+            used_percent = remaining_to_used_percent(bucket.get("remainingFraction"))
+            if used_percent is None:
+                continue
+            resets_at = parse_iso_timestamp(bucket.get("resetTime"))
+            candidate = {"used_percent": used_percent, "resets_at": resets_at}
+            windows[window_name] = pick_stricter(windows[window_name], candidate)
+
+    return {"observed_at": now, "windows": windows}
+
+
+def normalize_user_status(payload, observed_at=None, model_filter=None):
     now = int(time.time()) if observed_at is None else int(observed_at)
     if now <= 0:
         raise MonitorError("Invalid observation timestamp.")
@@ -124,7 +165,9 @@ def normalize_antigravity(payload, observed_at=None, model_filter=None):
 
     windows = {"five_hour": None, "weekly": None}
     for entry in configs:
-        if not isinstance(entry, dict) or not matches_filter(entry, model_filter):
+        if not isinstance(entry, dict):
+            continue
+        if not matches_text_filter((entry.get("label"), entry.get("modelId")), model_filter):
             continue
         quota_info = entry.get("quotaInfo")
         if not isinstance(quota_info, dict):
@@ -142,7 +185,17 @@ def normalize_antigravity(payload, observed_at=None, model_filter=None):
     return {"observed_at": now, "windows": windows}
 
 
-def fetch_user_status(ls_address, csrf_token, timeout=5.0):
+def normalize_antigravity(payload, observed_at=None, model_filter=None):
+    if not isinstance(payload, dict):
+        raise MonitorError("Antigravity returned an unexpected response.")
+    if "response" in payload or "groups" in payload:
+        return normalize_quota_summary(payload, observed_at=observed_at, model_filter=model_filter)
+    if "userStatus" in payload:
+        return normalize_user_status(payload, observed_at=observed_at, model_filter=model_filter)
+    raise MonitorError("Antigravity quota data is unavailable.")
+
+
+def post_ls_rpc(ls_address, csrf_token, rpc_path, timeout=5.0):
     host, port = parse_ls_address(ls_address)
     if not csrf_token or not isinstance(csrf_token, str):
         raise MonitorError("ANTIGRAVITY_CSRF_TOKEN is not set.")
@@ -151,7 +204,7 @@ def fetch_user_status(ls_address, csrf_token, timeout=5.0):
     try:
         connection.request(
             "POST",
-            RPC_PATH,
+            rpc_path,
             body=b"{}",
             headers={
                 "Content-Type": "application/json",
@@ -160,13 +213,24 @@ def fetch_user_status(ls_address, csrf_token, timeout=5.0):
         )
         response = connection.getresponse()
         body = response.read(2_097_152)
+        if response.status in (404, 501):
+            raise UnsupportedEndpointError(f"Antigravity endpoint not available (HTTP {response.status}).")
         if response.status != 200:
             raise MonitorError(f"Antigravity language server returned HTTP {response.status}.")
         return json.loads(body.decode("utf-8"))
+    except UnsupportedEndpointError:
+        raise
     except (OSError, HTTPException, UnicodeDecodeError, ValueError):
         raise MonitorError("Could not read quota data from the local Antigravity language server.") from None
     finally:
         connection.close()
+
+
+def fetch_quota_payload(ls_address, csrf_token, timeout=5.0):
+    try:
+        return post_ls_rpc(ls_address, csrf_token, QUOTA_SUMMARY_RPC_PATH, timeout=timeout)
+    except UnsupportedEndpointError:
+        return post_ls_rpc(ls_address, csrf_token, USER_STATUS_RPC_PATH, timeout=timeout)
 
 
 def write_snapshot(data_dir, snapshot, filename=SNAPSHOT_NAME):
@@ -201,7 +265,7 @@ def write_snapshot(data_dir, snapshot, filename=SNAPSHOT_NAME):
 def collect_once(data_dir, ls_address=None, csrf_token=None, model_filter=None, timeout=5.0):
     address = ls_address if ls_address is not None else os.environ.get("ANTIGRAVITY_LS_ADDRESS")
     token = csrf_token if csrf_token is not None else os.environ.get("ANTIGRAVITY_CSRF_TOKEN")
-    payload = fetch_user_status(address, token, timeout=timeout)
+    payload = fetch_quota_payload(address, token, timeout=timeout)
     snapshot = normalize_antigravity(payload, model_filter=model_filter)
     write_snapshot(data_dir, snapshot)
     return snapshot

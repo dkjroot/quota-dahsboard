@@ -38,7 +38,7 @@ The dashboard uses `quota-data/codex.json` when present. Otherwise it asks your 
 
 ### Antigravity
 
-`antigravity_monitor.py` reads your local Antigravity language server (`GetUserStatus`) using the `ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CSRF_TOKEN` environment variables and writes `quota-data/antigravity.json`. It only writes the observation timestamp and window percentages/reset times — no account details or tokens.
+`antigravity_monitor.py` reads your local Antigravity language server (`RetrieveUserQuotaSummary`, falling back to `GetUserStatus` on older versions) using the `ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CSRF_TOKEN` environment variables and writes both your five-hour and weekly quota windows to `quota-data/antigravity.json`. It only writes the observation timestamp and window percentages/reset times — no account details or tokens.
 
 Run it once from an Antigravity terminal (or any shell with those environment variables set):
 
@@ -54,7 +54,7 @@ py -3 antigravity_monitor.py
 python3 antigravity_monitor.py
 ```
 
-To keep polling in the background, pass `--interval` in seconds (stop with `Ctrl+C`), and pass `--data-dir` (or set `QUOTA_DASHBOARD_DATA_DIR`) if your snapshot directory is elsewhere. Use `--model-filter` (for example `--model-filter gemini`) if you only want to track one model pool; otherwise it reports the highest usage across active pools.
+To keep polling in the background, pass `--interval` in seconds (stop with `Ctrl+C`), and pass `--data-dir` (or set `QUOTA_DASHBOARD_DATA_DIR`) if your snapshot directory is elsewhere. Use `--model-filter` (for example `--model-filter gemini` or `--model-filter claude`) if you only want to track one model pool; otherwise it reports the highest usage across active pools for each window.
 
 **Windows (PowerShell)**
 
@@ -69,8 +69,6 @@ python3 antigravity_monitor.py --interval 60
 ```
 
 To have Antigravity update the snapshot automatically on session start and after each turn, copy `plugins/antigravity-quota-monitor/` into `~/.gemini/config/plugins/antigravity-quota-monitor/` and point the command in its `hooks.json` at your checkout's `antigravity_monitor.py` (see `plugins/antigravity-quota-monitor/README.md`).
-
-Note: Antigravity's local `GetUserStatus` response only exposes one active quota window (`remainingFraction` and `resetTime`) per model pool rather than separate five-hour and weekly counters at the same time. Resets within five hours map to the five-hour window (leaving weekly blank), and resets between five hours and seven days map to the weekly window.
 
 ### Claude Code
 
