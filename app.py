@@ -107,7 +107,7 @@ def create_server(port, data_dir, codex=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--port", type=int, default=8866)
     parser.add_argument("--data-dir", type=Path, default=ROOT / "quota-data")
     parser.add_argument("--codex", help="path to the Codex executable")
     args = parser.parse_args()

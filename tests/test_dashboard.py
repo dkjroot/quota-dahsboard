@@ -8,7 +8,7 @@ from threading import Thread
 import unittest
 from unittest.mock import patch
 
-from app import Dashboard, create_server
+from app import ROOT, Dashboard, create_server, main
 from providers import SourceError, normalize_codex, request_limits
 
 
@@ -73,6 +73,17 @@ class DashboardTests(unittest.TestCase):
 
     def write(self, name, report=REPORT):
         (self.data / f"{name}.json").write_text(json.dumps(report), encoding="utf-8")
+
+    def test_launch_uses_default_or_explicit_port(self):
+        for args, port in (([], 8866), (["--port", "9000"], 9000)):
+            with self.subTest(args=args):
+                with (
+                    patch.object(sys, "argv", ["app.py", *args]),
+                    patch("app.create_server") as serve,
+                    patch("builtins.print"),
+                ):
+                    main()
+                serve.assert_called_once_with(port, ROOT / "quota-data", None)
 
     def test_prefers_local_codex_and_strips_extra_data(self):
         self.write("codex", dict(REPORT, unrelated="private"))

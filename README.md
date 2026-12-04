@@ -28,7 +28,7 @@ From the project directory, run the command for your system.
 python3 app.py
 ```
 
-Open [the dashboard](http://127.0.0.1:8765) in your browser. Click **Refresh** to check now, or set **Auto-refresh** in the page. It checks every two minutes by default while the page is open and remembers your setting in that browser. Use `--port` if you need a different port. The server listens on your own machine.
+Open [the dashboard](http://127.0.0.1:8866) in your browser. Click **Refresh** to check now, or set **Auto-refresh** in the page. It checks every two minutes by default while the page is open and remembers your setting in that browser. Use `--port` if you need a different port. The server listens on your own machine.
 
 ### Codex
 
