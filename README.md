@@ -36,9 +36,34 @@ Sign in to Codex with ChatGPT. On Windows the dashboard looks for `codex.exe` on
 
 The dashboard uses `quota-data/codex.json` when present. Otherwise it asks your installed Codex CLI for the account's main Codex quota. The [Codex App Server quota read](https://developers.openai.com/codex/app-server/#6-rate-limits-chatgpt) contacts OpenAI through your existing Codex login. The dashboard does not open auth files, conversation logs or session databases. It shows the quota windows returned for your account and leaves missing windows blank.
 
+### Claude Code
+
+There's a Claude Code plugin in `claude-code-plugin/` that fills in the Claude Code card. Claude Code hands its status line command the five-hour and weekly usage after each response, and the plugin's script copies just those percentages and reset times into `quota-data/claude-code.json`. It needs a Claude.ai Pro or Max login, since API-key sessions don't report quota. It needs Python 3.10 or newer on your PATH too, and it never reads your conversations.
+
+Inside Claude Code, add this project as a plugin marketplace and install the plugin. Run it from anywhere, using the path to your copy of the project.
+
+```text
+/plugin marketplace add C:\path\to\quota-dahsboard
+/plugin install quota-dashboard@quota-dashboard
+/quota-dashboard:setup C:\path\to\quota-dahsboard\quota-data
+```
+
+On Linux use paths like `/home/you/quota-dahsboard` and `/home/you/quota-dahsboard/quota-data`.
+
+The setup command adds a `statusLine` entry to your `~/.claude/settings.json` (it asks first if you already have one). If you'd rather do it by hand, the entry looks like this, with your own paths.
+
+```json
+"statusLine": {
+  "type": "command",
+  "command": "python \"/path/to/quota_statusline.py\" --data-dir \"/path/to/quota-data\""
+}
+```
+
+On Windows, use `py -3` in place of `python` if that's what works for you. Send a message in Claude Code and the card fills in. The status line shows a short `5h 24% | wk 41%` too. The dashboard only updates when Claude Code does, so the reading is as old as your last message.
+
 ### Plug in another monitor
 
-Have each monitor write its quota snapshot into `quota-data/` at the project root. Use `--data-dir` followed by a directory path to put them somewhere else. The dashboard rereads them on every check. Antigravity and Claude Code show **Waiting for monitor** until their files appear.
+Have each monitor write its quota snapshot into `quota-data/` at the project root. Use `--data-dir` followed by a directory path to put them somewhere else. The dashboard rereads them on every check. Antigravity and Claude Code show **Waiting for monitor** until their files appear (the Claude Code plugin above writes its own).
 
 | Service | Filename |
 | --- | --- |

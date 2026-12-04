@@ -1,0 +1,11 @@
+{
+  "name": "quota-dashboard",
+  "owner": {"name": "dkjroot"},
+  "plugins": [
+    {
+      "name": "quota-dashboard",
+      "source": "./claude-code-plugin",
+      "description": "Publishes your Claude Code five-hour and weekly quota to the local Quota Dashboard."
+    }
+  ]
+}

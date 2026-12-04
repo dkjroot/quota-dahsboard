@@ -1,0 +1,8 @@
+{
+  "name": "quota-dashboard",
+  "version": "1.0.0",
+  "description": "Publishes your Claude Code five-hour and weekly quota to the local Quota Dashboard.",
+  "author": {"name": "dkjroot"},
+  "homepage": "https://github.com/dkjroot/quota-dahsboard",
+  "license": "GPL-3.0"
+}
