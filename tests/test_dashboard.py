@@ -1,15 +1,17 @@
 from http.client import HTTPConnection
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import textwrap
 from threading import Thread
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from app import ROOT, Dashboard, create_server, main
-from providers import SourceError, normalize_codex, request_limits
+from providers import SourceError, codex_snapshot, find_windows_codex_desktop, normalize_codex, request_limits
 
 
 OBSERVED = 1796389200
@@ -20,6 +22,42 @@ REPORT = {"observed_at": OBSERVED, "windows": {
 
 
 class CodexTests(unittest.TestCase):
+    def test_windows_uses_registered_desktop_when_codex_is_missing_from_path(self):
+        desktop = r"C:\Program Files\WindowsApps\OpenAI.Codex\app\resources\codex.exe"
+        with (
+            patch("providers.os", SimpleNamespace(name="nt")),
+            patch("providers.shutil.which", return_value=None) as find_on_path,
+            patch("providers.find_windows_codex_desktop", return_value=desktop),
+            patch("providers.request_limits", return_value={}) as request,
+        ):
+            codex_snapshot(None)
+        find_on_path.assert_called_once_with("codex.exe")
+        request.assert_called_once_with([desktop, "app-server"])
+
+    def test_windows_path_and_explicit_executables_take_precedence(self):
+        on_path = r"C:\Tools\codex.exe"
+        explicit = r"C:\Other\codex.exe"
+        with (
+            patch("providers.os", SimpleNamespace(name="nt")),
+            patch("providers.shutil.which", return_value=on_path),
+            patch("providers.find_windows_codex_desktop") as desktop,
+            patch("providers.request_limits", return_value={}) as request,
+        ):
+            codex_snapshot(None)
+            request.assert_called_once_with([on_path, "app-server"])
+            request.reset_mock()
+            codex_snapshot(explicit)
+            request.assert_called_once_with([explicit, "app-server"])
+        desktop.assert_not_called()
+
+    def test_windows_desktop_lookup_handles_a_failed_package_query(self):
+        with (
+            patch("providers.os", SimpleNamespace(environ={"SystemRoot": "C:/Windows"})),
+            patch("providers.subprocess.CREATE_NO_WINDOW", 0, create=True),
+            patch("providers.subprocess.run", side_effect=subprocess.TimeoutExpired("powershell", 5)),
+        ):
+            self.assertIsNone(find_windows_codex_desktop())
+
     def test_matches_windows_by_duration_in_main_bucket(self):
         weekly = {"windowDurationMins": 10080, "usedPercent": 40, "resetsAt": 1796994000}
         five_hours = {"windowDurationMins": 300, "usedPercent": 10}

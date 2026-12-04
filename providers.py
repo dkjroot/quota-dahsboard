@@ -13,6 +13,18 @@ import time
 
 WINDOWS = {300: "five_hour", 10080: "weekly"}
 MAX_SNAPSHOT_BYTES = 16_384
+CODEX_DESKTOP_LOOKUP = r"""
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+Get-AppxPackage -Name 'OpenAI.Codex' |
+    Sort-Object Version -Descending |
+    ForEach-Object {
+        if ($_.InstallLocation) {
+            $cli = Join-Path $_.InstallLocation 'app\resources\codex.exe'
+            if (Test-Path -LiteralPath $cli -PathType Leaf) { $cli }
+        }
+    } |
+    Select-Object -First 1
+"""
 
 
 class SourceError(Exception):
@@ -129,9 +141,28 @@ def request_limits(command, timeout=12):
             reader.join(timeout=1)
 
 
+def find_windows_codex_desktop():
+    windows_root = os.environ.get("SystemRoot")
+    if not windows_root:
+        return None
+    powershell = Path(windows_root) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    try:
+        result = subprocess.run(
+            [str(powershell), "-NoProfile", "-NonInteractive", "-Command", CODEX_DESKTOP_LOOKUP],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            check=True, encoding="utf-8-sig", timeout=5, creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        return None
+    return result.stdout.strip() or None
+
+
 def codex_snapshot(executable):
     if executable is None:
-        executable = shutil.which("codex.exe" if os.name == "nt" else "codex")
+        if os.name == "nt":
+            executable = shutil.which("codex.exe") or find_windows_codex_desktop()
+        else:
+            executable = shutil.which("codex")
     if not executable:
         raise SourceError("Install the Codex CLI or set its path with --codex.")
     if os.name == "nt" and Path(executable).suffix.lower() != ".exe":

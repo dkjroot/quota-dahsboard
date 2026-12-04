@@ -32,7 +32,7 @@ Open [the dashboard](http://127.0.0.1:8866) in your browser. Click **Refresh** t
 
 ### Codex
 
-Have the Codex executable on your PATH and sign in to Codex with ChatGPT. On Windows the dashboard looks for `codex.exe`. If your installation uses an npm command shim or the executable is elsewhere, add `--codex` followed by the quoted path to the native executable to the launch command.
+Sign in to Codex with ChatGPT. On Windows the dashboard looks for `codex.exe` on your PATH, then checks the registered Codex Desktop app. On Linux it looks for `codex` on your PATH. If your installation uses a Windows npm command shim or the executable is elsewhere, add `--codex` followed by the quoted path to the native executable to the launch command.
 
 The dashboard uses `quota-data/codex.json` when present. Otherwise it asks your installed Codex CLI for the account's main Codex quota. The [Codex App Server quota read](https://developers.openai.com/codex/app-server/#6-rate-limits-chatgpt) contacts OpenAI through your existing Codex login. The dashboard does not open auth files, conversation logs or session databases. It shows the quota windows returned for your account and leaves missing windows blank.
 
