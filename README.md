@@ -76,7 +76,7 @@ To have Antigravity update the snapshot automatically on session start and after
 
 Sign in to Claude Code with a Claude.ai Pro or Max account. API-key logins don't report quota. The dashboard finds `claude` on your PATH (add `--claude` followed by the quoted path to the executable if it's elsewhere) and asks it for your quota with one tiny Haiku request, the same way it asks Codex. Nothing else is loaded for that request: no tools, no settings, no hooks and no project files, and it runs from an empty temporary folder. It never reads your credentials or conversations. It works the same whether you normally use the desktop app or the terminal.
 
-Each request spends a few thousand Haiku tokens, which counts against your quota a very small amount. The dashboard asks at most once a minute, so Refresh within a minute of the last check reuses that reading. If `claude` isn't installed or the request fails, it falls back to `quota-data/claude-code.json` when that exists, and otherwise shows the problem.
+Each request spends a few thousand Haiku tokens, which counts against your quota a very small amount. The dashboard asks at most once a minute, so Refresh within a minute of the last check reuses that reading. If `claude` isn't installed, it uses `quota-data/claude-code.json` when that exists. If the request fails, say because your login has expired (fix that by running `claude` in a terminal and using `/login`), the card shows the problem and marks any older reading as stale.
 
 #### Optional: status line plugin
 

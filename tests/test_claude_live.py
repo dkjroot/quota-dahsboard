@@ -36,6 +36,15 @@ class NormalizeTests(unittest.TestCase):
             with self.subTest(output=output), self.assertRaisesRegex(SourceError, "did not report quota"):
                 normalize_claude(output)
 
+    def test_expired_login_gets_a_specific_message(self):
+        output = json.dumps({
+            "type": "result", "is_error": True,
+            "result": "Failed to authenticate: OAuth session expired and could not be refreshed",
+        })
+        with self.assertRaisesRegex(SourceError, "sign in again") as caught:
+            normalize_claude(output)
+        self.assertNotIn("OAuth", str(caught.exception))
+
     def test_out_of_range_utilization_is_rejected(self):
         with self.assertRaises(ValueError):
             normalize_claude(stream({"five_hour": {"utilization": 1.5, "resetsAt": 1796403600}}))
@@ -97,13 +106,30 @@ class DashboardClaudeTests(unittest.TestCase):
             self.claude_service(dashboard)
             self.assertEqual(live.call_count, 2)
 
-    def test_falls_back_to_the_file_when_the_cli_fails_or_is_missing(self):
+    def test_uses_the_file_when_the_cli_is_missing(self):
         (self.data / "claude-code.json").write_text(json.dumps(self.file), encoding="utf-8")
-        for outcome in ({"side_effect": SourceError("down")}, {"return_value": None}):
-            with self.subTest(outcome=outcome), patch("app.claude_snapshot", **outcome):
-                service = self.claude_service(Dashboard(self.data, None))
-                self.assertEqual(service["status"], "available")
-                self.assertEqual(service["snapshot"]["windows"]["five_hour"]["used_percent"], 5)
+        with patch("app.claude_snapshot", return_value=None):
+            service = self.claude_service(Dashboard(self.data, None))
+        self.assertEqual(service["status"], "available")
+        self.assertEqual(service["snapshot"]["windows"]["five_hour"]["used_percent"], 5)
+
+    def test_cli_failure_is_reported_and_the_file_is_only_a_stale_reading(self):
+        (self.data / "claude-code.json").write_text(json.dumps(self.file), encoding="utf-8")
+        with patch("app.claude_snapshot", side_effect=SourceError("sign in again")):
+            service = self.claude_service(Dashboard(self.data, None))
+        self.assertEqual((service["status"], service["message"]), ("stale", "sign in again"))
+        self.assertEqual(service["snapshot"], self.file)
+
+    def test_cli_failure_keeps_a_newer_live_reading_over_the_older_file(self):
+        (self.data / "claude-code.json").write_text(json.dumps(self.file), encoding="utf-8")
+        dashboard = Dashboard(self.data, None)
+        with patch("app.claude_snapshot", return_value=self.live):
+            self.claude_service(dashboard)
+        dashboard.claude_cache = None
+        dashboard.result = None
+        with patch("app.claude_snapshot", side_effect=SourceError("down")):
+            service = self.claude_service(dashboard)
+        self.assertEqual((service["status"], service["snapshot"]), ("stale", self.live))
 
     def test_cli_failure_without_a_file_is_reported(self):
         with patch("app.claude_snapshot", side_effect=SourceError("down")):

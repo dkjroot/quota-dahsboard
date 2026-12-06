@@ -170,15 +170,26 @@ MAX_CLAUDE_OUTPUT = 1_048_576
 def normalize_claude(output):
     """Read the quota windows from the CLI's stream-json rate limit event."""
     windows = None
+    signed_out = False
     for line in output.splitlines():
         try:
             message = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(message, dict):
+            continue
+        if message.get("type") == "result" and message.get("is_error"):
+            text = str(message.get("result", "")).lower()
+            signed_out = signed_out or "authenticate" in text or "oauth" in text or "/login" in text
+        try:
             info = message["rate_limit_info"]["unifiedWindows"]
-        except (ValueError, TypeError, KeyError):
+        except (TypeError, KeyError):
             continue
         if message.get("type") == "rate_limit_event" and isinstance(info, dict):
             windows = info
     if windows is None:
+        if signed_out:
+            raise SourceError("Claude Code needs you to sign in again. Run claude in a terminal and use /login.")
         raise SourceError("Claude Code did not report quota. Check that you are signed in with a Claude.ai plan.")
 
     result = dict.fromkeys(CLAUDE_WINDOWS.values())

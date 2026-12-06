@@ -33,16 +33,24 @@ class Dashboard:
         self.lock = Lock()
 
     def read_claude(self):
-        """Ask the Claude Code CLI, at most once a minute, else use the plugin's file."""
+        """Ask the Claude Code CLI at most once a minute.
+
+        If the CLI is missing, use the plugin's file. If it fails, report the
+        failure and show the plugin's file only as a stale reading.
+        """
         if self.claude_cache and time.monotonic() - self.claude_cache[0] < CLAUDE_CACHE_SECONDS:
             return self.claude_cache[1]
         try:
             snapshot = claude_snapshot(self.claude)
         except SourceError:
-            snapshot = read_source(self.data_dir, "claude-code")
-            if snapshot is None:
-                raise
-            return snapshot
+            try:
+                saved = read_source(self.data_dir, "claude-code")
+            except SourceError:
+                saved = None
+            known = self.previous.get("claude-code")
+            if saved and (not known or saved["observed_at"] > known["observed_at"]):
+                self.previous["claude-code"] = saved
+            raise
         if snapshot is None:
             return read_source(self.data_dir, "claude-code")
         self.claude_cache = (time.monotonic(), snapshot)

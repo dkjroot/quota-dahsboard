@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from app import ROOT, Dashboard
 from providers import read_snapshot
@@ -46,7 +47,8 @@ class StatusLineTests(unittest.TestCase):
             "five_hour": {"used_percent": 23.5, "resets_at": 1796407200},
             "weekly": {"used_percent": 41, "resets_at": 1796994000},
         })
-        service = Dashboard(self.data, None).refresh()["services"][2]
+        with patch("app.claude_snapshot", return_value=None), patch("app.codex_snapshot", return_value=None):
+            service = Dashboard(self.data, None).refresh()["services"][2]
         self.assertEqual(service["status"], "available")
         self.assertEqual(list(self.data.glob(".claude-code-*")), [])
 
