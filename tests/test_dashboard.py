@@ -174,27 +174,38 @@ class DashboardTests(unittest.TestCase):
             self.addCleanup(thread.join)
             client = HTTPConnection("127.0.0.1", server.server_port, timeout=3)
             try:
-                def request(method, path, headers=None):
-                    client.request(method, path, headers=headers or {})
+                def request(method, path, headers=None, body=None):
+                    client.request(method, path, body=body, headers=headers or {})
                     response = client.getresponse()
                     return response.status, response.read()
 
                 self.assertEqual(request("GET", "/")[0], 200)
                 self.assertEqual(request("GET", "/quota-data/codex.json")[0], 404)
                 self.assertEqual(request("POST", "/api/refresh")[0], 403)
-                headers = {"X-Quota-Refresh": "1"}
+                headers = {"X-Quota-Refresh": "1", "X-Quota-Manual": "1"}
                 self.assertEqual(request("POST", "/api/refresh", headers | {"Host": "other.test"})[0], 403)
                 self.assertEqual(request("POST", "/api/refresh", headers | {"Origin": "https://other.test"})[0], 403)
-                auto_headers = headers | {"X-Quota-Max-Age": "21600"}
+                auto_headers = {"X-Quota-Refresh": "1", "X-Quota-Max-Age": "21600"}
                 self.assertEqual(request("POST", "/api/refresh", headers | {"X-Quota-Max-Age": "21601"})[0], 400)
                 self.assertEqual(json.loads(request("POST", "/api/refresh", headers)[1])["services"][2]["status"], "waiting")
                 self.write("claude-code")
                 automatic = request("POST", "/api/refresh", auto_headers)
                 self.assertEqual(automatic[0], 200)
                 self.assertEqual(json.loads(automatic[1])["services"][2]["status"], "waiting")
+                # Older tabs may ask every two minutes or omit the interval.
+                for legacy in ({"X-Quota-Max-Age": "120"}, {}):
+                    cached = request("POST", "/api/refresh", {"X-Quota-Refresh": "1"} | legacy)
+                    self.assertEqual(json.loads(cached[1])["services"][2]["status"], "waiting")
                 status, payload = request("POST", "/api/refresh", headers)
                 self.assertEqual(status, 200)
                 self.assertEqual(json.loads(payload)["services"][2]["snapshot"], REPORT)
+                self.assertEqual(json.loads(request("GET", "/api/settings")[1]), {"seconds": 21600})
+                settings_headers = {"X-Quota-Refresh": "1", "Content-Type": "application/json"}
+                self.assertEqual(request("POST", "/api/settings", settings_headers, '{"seconds":17}')[0], 400)
+                self.assertEqual(request("POST", "/api/settings", settings_headers | {"Origin": "https://other.test"}, '{"seconds":0}')[0], 403)
+                changed = request("POST", "/api/settings", settings_headers, '{"seconds":0}')
+                self.assertEqual(json.loads(changed[1]), {"seconds": 0})
+                self.assertEqual(json.loads(request("POST", "/api/refresh", auto_headers)[1])["preference"], {"seconds": 0})
             finally:
                 client.close()
                 server.shutdown()

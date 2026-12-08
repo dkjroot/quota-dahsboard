@@ -30,7 +30,7 @@ python3 app.py
 
 Open [the dashboard](http://127.0.0.1:8866) in your browser. **Auto-refresh** checks every six hours while the page is open. Pick a shorter interval and it will switch back to every six hours six hours after you picked it, even if you close the tab. **Off** stays off until you change it. Tabs reuse the last check while it's still within the selected interval. Click **Refresh** to check now.
 
-Use `--port` if you need a different port. The server listens on your own machine. With the dashboard closed, leaving the server running makes no quota requests on its own. Separate monitors and plugins have their own schedules.
+Use `--port` if you need a different port. The server listens on your own machine. With the dashboard closed, leaving the server running makes no quota requests on its own. The selected interval is saved in `quota-data/refresh-state.sqlite3` and shared by tabs, server restarts and the Antigravity monitor. Automatic checks reuse the saved result until the interval is up, even if an older tab asks more often. Failed checks wait for the same interval before trying again. **Off** stops automatic requests from both the dashboard and Antigravity hooks; **Refresh** still checks on demand. After updating, reload any open dashboard tabs to use the shared setting.
 
 ### Codex
 
@@ -56,7 +56,7 @@ py -3 antigravity_monitor.py
 python3 antigravity_monitor.py
 ```
 
-To keep polling in the background, pass `--interval` in seconds (stop with `Ctrl+C`), and pass `--data-dir` (or set `QUOTA_DASHBOARD_DATA_DIR`) if your snapshot directory is elsewhere. Use `--model-filter` (for example `--model-filter gemini` or `--model-filter claude`) if you only want to track one model pool; otherwise it reports the highest usage across active pools for each window.
+To keep polling in the background, pass `--interval` in seconds (stop with `Ctrl+C`), and pass `--data-dir` (or set `QUOTA_DASHBOARD_DATA_DIR`) if your snapshot directory is elsewhere. This is how often the monitor wakes up: it only makes a quota request when the dashboard's shared interval allows it. A one-shot run without `--interval` or `--hook` checks immediately. Use `--model-filter` (for example `--model-filter gemini` or `--model-filter claude`) if you only want to track one model pool; otherwise it reports the highest usage across active pools for each window.
 
 **Windows (PowerShell)**
 
@@ -76,11 +76,11 @@ To have Antigravity update the snapshot automatically on session start and after
 
 Sign in to Claude Code with a Claude.ai Pro or Max account. API-key logins don't report quota. The dashboard finds `claude` on your PATH (add `--claude` followed by the quoted path to the executable if it's elsewhere) and asks it for your quota with one tiny Haiku request, the same way it asks Codex. Nothing else is loaded for that request: no tools, no settings, no hooks and no project files, and it runs from an empty temporary folder. It never reads your credentials or conversations. It works the same whether you normally use the desktop app or the terminal.
 
-Each request spends a few thousand Haiku tokens, which counts against your quota a very small amount. The dashboard asks at most once a minute, so Refresh within a minute of the last check reuses that reading. If `claude` isn't installed, it uses `quota-data/claude-code.json` when that exists. If the request fails, say because your login has expired (fix that by running `claude` in a terminal and using `/login`), the card shows the problem and marks any older reading as stale.
+Each request spends a few thousand Haiku tokens, which counts against your quota a very small amount. Automatic requests follow your selected refresh interval, which defaults to six hours. Manual Refresh within a minute of a successful Claude check reuses that reading. If `claude` isn't installed, it uses `quota-data/claude-code.json` when that exists. If the request fails, say because your login has expired (fix that by running `claude` in a terminal and using `/login`), the card shows the problem and marks any older reading as stale.
 
 #### Optional: status line plugin
 
-If you'd rather not spend any quota on checking, there's a Claude Code plugin in `claude-code-plugin/`. It's a status line script that copies the five-hour and weekly numbers Claude Code already has into `quota-data/claude-code.json`. It only runs in the terminal `claude` app, not the desktop app, and only updates after each reply, so it's only as fresh as your last message. It needs Python 3.10 or newer on your PATH.
+There's a Claude Code plugin in `claude-code-plugin/`. It's a status line script that copies the five-hour and weekly numbers Claude Code already has into `quota-data/claude-code.json`, without making any API requests. It supplies the fallback snapshot; installing it doesn't disable the dashboard's live Claude checks. It only runs in the terminal `claude` app, not the desktop app, and only updates after each reply, so it's only as fresh as your last message. It needs Python 3.10 or newer on your PATH.
 
 Add this to `~/.claude/settings.json` (on Windows that's `C:\Users\you\.claude\settings.json`) with your own paths.
 
@@ -137,12 +137,14 @@ If you have Node.js installed, run `node --test tests/test_refresh_schedule.js` 
 
 ## Independent privacy review (by Gemini Neon)
 
+This review was written before the shared refresh schedule was added. The scheduling and storage descriptions below have been updated, but the new code hasn't had another independent review.
+
 I read through every source file in the repository (`app.py`, `providers.py`, `antigravity_monitor.py`, `claude-code-plugin/scripts/quota_statusline.py`, `web/index.html`, `web/dashboard.js`, `web/styles.css`, `run.ps1`, and `run_tests.py`). Full disclosure up front: I also helped write the Antigravity monitor and plugin, so treat this as a code-level review of the current repo rather than a third-party audit.
 
 ### What the project does well
 
 - **No call-home, no telemetry, no third-party libraries.** The backend uses Python's standard library only and the frontend is plain HTML, CSS, and JavaScript. There are no `pip` or `npm` dependencies, no CDN scripts, no external fonts, and no outbound requests to the author or any analytics service.
-- **Strictly localhost-only server.** `app.py` binds to `127.0.0.1`, checks the `Host` and `Origin` headers, requires `X-Quota-Refresh: 1` on `POST /api/refresh`, and sends a strict `Content-Security-Policy` (`default-src 'self'`). The browser only stores one `localStorage` key (`quota-refresh-seconds`) for your auto-refresh setting.
+- **Strictly localhost-only server.** `app.py` binds to `127.0.0.1`, checks the `Host` and `Origin` headers, requires `X-Quota-Refresh: 1` on refresh and settings POST requests, and sends a strict `Content-Security-Policy` (`default-src 'self'`). The browser only stores one `localStorage` key (`quota-refresh-seconds`) to notify other tabs about setting changes. The server saves the shared setting, check times and quota-only results in `quota-data/refresh-state.sqlite3`.
 - **Does not read conversations or credentials.** None of the code opens chat transcripts, session databases, workspace files, or login/auth files on disk.
   - Snapshot files in `quota-data/` are capped at 16 KiB and stripped down to `observed_at`, `used_percent`, and `resets_at` before anything reaches the browser.
   - `antigravity_monitor.py` rejects any non-loopback address, talks only to your local Antigravity language server (`127.0.0.1`, `localhost`, or `::1`) using the session's `ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CSRF_TOKEN`, and writes only the quota percentages and reset timestamps (no account info or tokens).

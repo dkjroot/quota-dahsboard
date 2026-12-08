@@ -9,7 +9,6 @@ const statusLine = document.querySelector("#check-status");
 const preferenceLine = document.querySelector("#refresh-preference");
 const preferenceKey = "quota-refresh-seconds";
 const defaultSeconds = Number(interval.querySelector("option[selected]").value);
-const overrideMs = 6 * 60 * 60 * 1000;
 const supportedSeconds = new Set([...interval.options].map(option => Number(option.value)));
 const labels = { five_hour: "5-hour window", weekly: "Weekly window" };
 const statusLabels = {
@@ -124,6 +123,7 @@ async function refresh(manual) {
   statusLine.textContent = "Checking quotas…";
   try {
     const headers = { "X-Quota-Refresh": "1" };
+    if (manual) headers["X-Quota-Manual"] = "1";
     if (!manual) {
       headers["X-Quota-Max-Age"] = String(activePreference(Date.now()).seconds || defaultSeconds);
     }
@@ -134,9 +134,11 @@ async function refresh(manual) {
     });
     if (!response.ok) throw new Error("Refresh failed");
     const data = await response.json();
+    preference = data.preference ?? preference;
     services.replaceChildren(...data.services.map(renderService));
-    lastCheck = data.checked_at * 1000;
-    statusLine.textContent = `Last checked · ${timestampFormat.format(data.checked_at * 1000)}`;
+    lastCheck = data.checked_at === null ? null : data.checked_at * 1000;
+    statusLine.textContent = lastCheck === null ? "Auto-refresh is off. Click Refresh to check." :
+      `Last checked · ${timestampFormat.format(lastCheck)}`;
   } catch {
     lastCheck = Date.now();
     statusLine.textContent = services.childElementCount
@@ -149,11 +151,21 @@ async function refresh(manual) {
   }
 }
 
-interval.addEventListener("change", () => {
+interval.addEventListener("change", async () => {
   const seconds = Number(interval.value);
-  preference = seconds === defaultSeconds ? null : {
-    seconds, expiresAt: seconds === 0 ? undefined : Date.now() + overrideMs,
-  };
+  clearTimeout(timer);
+  try {
+    const response = await fetch("/api/settings", {
+      method: "POST", headers: { "X-Quota-Refresh": "1", "Content-Type": "application/json" },
+      body: JSON.stringify({ seconds }), signal: AbortSignal.timeout(25_000),
+    });
+    if (!response.ok) throw new Error("Could not save interval");
+    preference = await response.json();
+  } catch {
+    statusLine.textContent = "Could not save the refresh interval. Try again.";
+    scheduleRefresh();
+    return;
+  }
   try {
     if (preference) localStorage.setItem(preferenceKey, JSON.stringify(preference));
     else localStorage.removeItem(preferenceKey);
@@ -161,6 +173,7 @@ interval.addEventListener("change", () => {
     // Use the selection for this page.
   }
   scheduleRefresh();
+  if (lastCheck === null && seconds !== 0) void refresh(false);
 });
 window.addEventListener("storage", event => {
   if (event.key !== preferenceKey && event.key !== null) return;
@@ -171,5 +184,15 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden) scheduleRefresh();
 });
 refreshButton.addEventListener("click", () => refresh(true));
-scheduleRefresh();
-refresh(false);
+async function start() {
+  try {
+    const response = await fetch("/api/settings");
+    if (!response.ok) throw new Error("Could not read interval");
+    preference = await response.json();
+    scheduleRefresh();
+    await refresh(false);
+  } catch {
+    statusLine.textContent = "Could not read the refresh interval. Reload to try again.";
+  }
+}
+void start();

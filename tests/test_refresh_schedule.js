@@ -24,7 +24,7 @@ function element() {
   };
 }
 
-async function openDashboard({ clock, storage = new Map(), cache = {} }) {
+async function openDashboard({ clock, storage = new Map(), cache = {}, authoritative = false }) {
   const interval = {
     ...element(),
     value: defaultOption.value,
@@ -53,14 +53,26 @@ async function openDashboard({ clock, storage = new Map(), cache = {} }) {
     },
     setTimeout: (callback, delay) => { timer = { callback, at: clock.now + delay }; },
     clearTimeout: () => { timer = undefined; },
-    fetch: async (url, { headers }) => {
+    fetch: async (url, { headers, method, body } = {}) => {
+      if (url === "/api/settings") {
+        if (method === "POST") {
+          const { seconds } = JSON.parse(body);
+          cache.preference = { seconds };
+          if (seconds && seconds !== 21600) cache.preference.expiresAt = clock.now + 6 * hour;
+        }
+        if (cache.preference?.expiresAt <= clock.now) cache.preference = null;
+        return { ok: true, json: async () => cache.preference ?? { seconds: 21600 } };
+      }
       const maxAge = headers["X-Quota-Max-Age"];
       requests.push(maxAge);
       const now = clock.now / 1000;
-      if (cache.checked === undefined || !maxAge || now - cache.checked >= Number(maxAge)) {
+      const effectiveAge = authoritative && !headers["X-Quota-Manual"]
+        ? (cache.preference?.seconds ?? 21600) : maxAge;
+      if (cache.checked === undefined || !effectiveAge || now - cache.checked >= Number(effectiveAge)) {
         cache.checked = now;
       }
-      return { ok: true, json: async () => ({ checked_at: cache.checked, services: [] }) };
+      return { ok: true, json: async () => ({ checked_at: cache.checked, services: [],
+        ...(authoritative ? { preference: cache.preference ?? { seconds: 21600 } } : {}) }) };
     },
   });
   await settle();
@@ -71,7 +83,7 @@ async function openDashboard({ clock, storage = new Map(), cache = {} }) {
     next: () => timer?.at,
     async select(seconds) {
       interval.value = String(seconds);
-      interval.events.change();
+      await interval.events.change();
       await settle();
     },
     async wake() {
@@ -132,13 +144,27 @@ test("a shorter selection survives reopening but expires without an extra lookup
 test("Off persists and manual refresh still requests a new check", async () => {
   const clock = { now: start };
   const storage = new Map();
-  const first = await openDashboard({ clock, storage });
+  const cache = {};
+  const first = await openDashboard({ clock, storage, cache });
   await first.select(0);
   clock.now += 7 * hour;
-  const reopened = await openDashboard({ clock, storage });
+  const reopened = await openDashboard({ clock, storage, cache });
   assert.equal(reopened.interval.value, "0");
   assert.equal(reopened.next(), undefined);
   await reopened.manualRefresh();
   assert.deepEqual(reopened.requests, ["21600", undefined]);
   assert.equal(reopened.next(), undefined);
+});
+
+test("a stale tab adopts the server interval without repeating cached checks", async () => {
+  const clock = { now: start };
+  const cache = {};
+  const page = await openDashboard({ clock, cache, authoritative: true });
+  await page.select(120);
+  cache.preference = { seconds: 21600 };
+  clock.now += 120000;
+  await page.wake();
+  assert.equal(page.interval.value, "21600");
+  assert.equal(page.next(), start + 6 * hour);
+  assert.equal(page.requests.length, 2);
 });

@@ -6,11 +6,13 @@ from http.client import HTTPConnection, HTTPException
 import json
 import math
 import os
+import sqlite3
 from pathlib import Path
 import sys
 import tempfile
 import time
 from urllib.parse import urlsplit
+from refresh_schedule import schedule
 
 
 ROOT = Path(__file__).resolve().parent
@@ -271,6 +273,26 @@ def collect_once(data_dir, ls_address=None, csrf_token=None, model_filter=None, 
     return snapshot
 
 
+def collect_scheduled(data_dir, **kwargs):
+    """Hooks and polling share the dashboard policy, including failed attempts."""
+    error = None
+    result = None
+    try:
+        with schedule(data_dir, timeout=0) as state:
+            if not state.due("antigravity-attempt"):
+                return
+            try:
+                result = collect_once(data_dir, **kwargs)
+            except (MonitorError, OSError) as caught:
+                error = caught
+            state.put("antigravity-attempt", time.time())
+    except sqlite3.OperationalError:
+        return  # Another check holds the lock; the next hook can try again.
+    if error:
+        raise error
+    return result
+
+
 def run_hook(data_dir, ls_address=None, csrf_token=None, model_filter=None, timeout=3.0):
     try:
         if not sys.stdin.isatty():
@@ -278,7 +300,7 @@ def run_hook(data_dir, ls_address=None, csrf_token=None, model_filter=None, time
     except OSError:
         pass
     try:
-        collect_once(
+        collect_scheduled(
             data_dir,
             ls_address=ls_address,
             csrf_token=csrf_token,
@@ -358,7 +380,7 @@ def main(argv=None):
         try:
             while True:
                 try:
-                    collect_once(
+                    collect_scheduled(
                         data_dir,
                         ls_address=args.ls_address,
                         csrf_token=args.csrf_token,

@@ -9,6 +9,7 @@ from threading import Lock
 import time
 
 from providers import SourceError, claude_snapshot, codex_snapshot, read_source
+from refresh_schedule import schedule
 
 
 CLAUDE_CACHE_SECONDS = 60
@@ -31,6 +32,19 @@ class Dashboard:
         self.previous = {}
         self.result = None
         self.lock = Lock()
+
+    def scheduled_refresh(self, manual=False):
+        # The server owns the interval, including for older tabs and restarts.
+        with schedule(self.data_dir) as state:
+            cached = state.get("dashboard-result")
+            if not manual and not state.due("dashboard-attempt"):
+                return (cached or {"checked_at": None, "services": []}) | {"preference": state.preference()}
+            if cached and self.result is None:
+                self.previous = {s["id"]: s["snapshot"] for s in cached["services"]}
+            result = self.refresh()
+            state.put("dashboard-attempt", result["checked_at"])
+            state.put("dashboard-result", result)
+            return result | {"preference": state.preference()}
 
     def read_claude(self):
         """Ask the Claude Code CLI at most once a minute.
@@ -114,6 +128,10 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path in ASSETS:
             filename, content_type = ASSETS[self.path]
             self.respond((ROOT / "web" / filename).read_bytes(), content_type)
+        elif self.path == "/api/settings":
+            with schedule(self.server.dashboard.data_dir) as state:
+                preference = state.preference()
+            self.respond(json.dumps(preference).encode(), "application/json")
         else:
             self.respond(b"Page not found", "text/plain", 404)
 
@@ -125,6 +143,18 @@ class Handler(BaseHTTPRequestHandler):
             or self.headers.get("X-Quota-Refresh") != "1"
         ):
             self.respond(b"Forbidden", "text/plain", 403)
+        elif self.path == "/api/settings":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 256:
+                    raise ValueError()
+                seconds = json.loads(self.rfile.read(length))["seconds"]
+                with schedule(self.server.dashboard.data_dir) as state:
+                    preference = state.configure(seconds)
+            except (ValueError, KeyError, TypeError):
+                self.respond(b"Invalid refresh interval", "text/plain", 400)
+                return
+            self.respond(json.dumps(preference).encode(), "application/json")
         elif self.path != "/api/refresh":
             self.respond(b"Page not found", "text/plain", 404)
         else:
@@ -136,7 +166,8 @@ class Handler(BaseHTTPRequestHandler):
             if seconds != 0 and not 30 <= seconds <= MAX_AUTO_REFRESH_SECONDS:
                 self.respond(b"Invalid refresh interval", "text/plain", 400)
                 return
-            self.respond(json.dumps(self.server.dashboard.refresh(seconds)).encode("utf-8"), "application/json")
+            manual = self.headers.get("X-Quota-Manual") == "1"
+            self.respond(json.dumps(self.server.dashboard.scheduled_refresh(manual)).encode("utf-8"), "application/json")
 
 
 def create_server(port, data_dir, codex=None, claude=None):
