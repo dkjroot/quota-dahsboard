@@ -83,9 +83,10 @@ class DashboardClaudeTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.data = Path(temporary.name)
-        patcher = patch("app.codex_snapshot", return_value=None)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        for target in ("app.codex_snapshot", "app.antigravity_snapshot"):
+            patcher = patch(target, return_value=None)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         self.live = {"observed_at": 1796400000, "windows": {"five_hour": None, "weekly": None}}
         self.file = {"observed_at": 1796389200, "windows": {
             "five_hour": {"used_percent": 5, "resets_at": None}, "weekly": None}}

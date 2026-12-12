@@ -40,9 +40,11 @@ The dashboard uses `quota-data/codex.json` when present. Otherwise it asks your 
 
 ### Antigravity
 
-`antigravity_monitor.py` reads your local Antigravity language server (`RetrieveUserQuotaSummary`, falling back to `GetUserStatus` on older versions) using the `ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CSRF_TOKEN` environment variables and writes both your five-hour and weekly quota windows to `quota-data/antigravity.json`. It only writes the observation timestamp and window percentages/reset times — no account details or tokens.
+Sign in to the [Antigravity CLI (`agy`)](https://antigravity.google/docs/cli/reference). On Windows the dashboard looks for `agy.exe` on your PATH and then checks `%LOCALAPPDATA%\agy\bin\agy.exe`. On Linux it looks for `agy` on your PATH and `~/.local/bin/agy`. Add `--antigravity` followed by the quoted path to the executable if it's elsewhere.
 
-Run it once from an Antigravity terminal (or any shell with those environment variables set):
+When the shared refresh schedule is due (every six hours by default) or when you click **Refresh**, the dashboard's Antigravity provider plugin (`antigravity_monitor.py`) runs `agy usage --json` in an empty temporary folder and reads both your five-hour and weekly quota windows directly — using zero LLM tokens and no separate background process. If `agy` isn't installed, it falls back to `quota-data/antigravity.json` when present. If the check fails, the card shows the problem and marks any older reading as stale.
+
+You can also run `antigravity_monitor.py` standalone to write `quota-data/antigravity.json` (it uses `agy usage --json` or, inside an Antigravity session, the local language server):
 
 **Windows (PowerShell)**
 
@@ -56,21 +58,7 @@ py -3 antigravity_monitor.py
 python3 antigravity_monitor.py
 ```
 
-To keep polling in the background, pass `--interval` in seconds (stop with `Ctrl+C`), and pass `--data-dir` (or set `QUOTA_DASHBOARD_DATA_DIR`) if your snapshot directory is elsewhere. This is how often the monitor wakes up: it only makes a quota request when the dashboard's shared interval allows it. A one-shot run without `--interval` or `--hook` checks immediately. Use `--model-filter` (for example `--model-filter gemini` or `--model-filter claude`) if you only want to track one model pool; otherwise it reports the highest usage across active pools for each window.
-
-**Windows (PowerShell)**
-
-```powershell
-py -3 antigravity_monitor.py --interval 60
-```
-
-**Linux**
-
-```bash
-python3 antigravity_monitor.py --interval 60
-```
-
-To have Antigravity update the snapshot automatically on session start and after each turn, copy `plugins/antigravity-quota-monitor/` into `~/.gemini/config/plugins/antigravity-quota-monitor/` and point the command in its `hooks.json` at your checkout's `antigravity_monitor.py` (see `plugins/antigravity-quota-monitor/README.md`).
+Pass `--data-dir` (or set `QUOTA_DASHBOARD_DATA_DIR`) for a custom snapshot directory, or `--model-filter` (for example `--model-filter gemini` or `--model-filter claude`) to track a single model pool instead of the highest usage across pools.
 
 ### Claude Code
 
@@ -156,5 +144,5 @@ Even though the dashboard itself never calls home, it delegates quota lookups to
 
 - **Codex (`codex app-server`)**: When `quota-data/codex.json` is absent, `providers.py` runs your installed `codex` binary and sends `account/rateLimits/read`. That binary contacts OpenAI using your existing ChatGPT login. On Windows, `providers.py` also runs a short PowerShell `Get-AppxPackage -Name 'OpenAI.Codex'` command to locate the Microsoft Store install if `codex.exe` is not on your PATH.
 - **Claude Code (`claude`)**: `providers.py` runs your installed `claude` CLI with `-p "Reply with the single word ok"` on Haiku from an empty temporary directory with `--no-session-persistence --tools "" --setting-sources "" --strict-mcp-config` (cached for 60 seconds). That sends a minimal prompt to Anthropic's servers through your Claude login and uses a tiny amount of quota, though no project files, tools, hooks, or conversation history are loaded.
-- **Antigravity language server**: `antigravity_monitor.py` only talks over loopback HTTP, while Antigravity's own local language server communicates with Google's servers to fetch your quota summary.
+- **Antigravity (`agy` CLI / local language server)**: When `agy` is installed, `antigravity_monitor.py` runs `agy usage --json` in an empty temporary folder on the shared schedule or on manual Refresh; `agy` itself contacts Google through your login to fetch your quota summary (using no LLM tokens). When run standalone inside an Antigravity session, it talks only over loopback HTTP to Antigravity's local language server.
 - **Runtime and OS stack**: You are still relying on your local Python 3.10+ interpreter, web browser, OS shell, and the vendor binaries themselves (`codex`, `claude`, and Antigravity), which are closed-source or maintained outside this repository.

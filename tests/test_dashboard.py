@@ -108,9 +108,10 @@ class DashboardTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.data = Path(temporary.name)
-        patcher = patch("app.claude_snapshot", return_value=None)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        for target in ("app.claude_snapshot", "app.antigravity_snapshot"):
+            patcher = patch(target, return_value=None)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def write(self, name, report=REPORT):
         (self.data / f"{name}.json").write_text(json.dumps(report), encoding="utf-8")
@@ -124,7 +125,7 @@ class DashboardTests(unittest.TestCase):
                     patch("builtins.print"),
                 ):
                     main()
-                serve.assert_called_once_with(port, ROOT / "quota-data", None, None)
+                serve.assert_called_once_with(port, ROOT / "quota-data", None, None, None)
 
     def test_prefers_local_codex_and_strips_extra_data(self):
         self.write("codex", dict(REPORT, unrelated="private"))

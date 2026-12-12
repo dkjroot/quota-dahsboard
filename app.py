@@ -8,6 +8,7 @@ from pathlib import Path
 from threading import Lock
 import time
 
+from antigravity_monitor import antigravity_snapshot
 from providers import SourceError, claude_snapshot, codex_snapshot, read_source
 from refresh_schedule import schedule
 
@@ -24,14 +25,20 @@ ASSETS = {
 
 
 class Dashboard:
-    def __init__(self, data_dir, codex, claude=None):
+    def __init__(self, data_dir, codex, claude=None, antigravity=None):
         self.data_dir = data_dir
         self.codex = codex
         self.claude = claude
+        self.antigravity = antigravity
         self.claude_cache = None
         self.previous = {}
         self.result = None
         self.lock = Lock()
+        self.plugins = {
+            "codex": self.read_codex,
+            "antigravity": self.read_antigravity,
+            "claude-code": self.read_claude,
+        }
 
     def scheduled_refresh(self, manual=False):
         # The server owns the interval, including for older tabs and restarts.
@@ -46,29 +53,43 @@ class Dashboard:
             state.put("dashboard-result", result)
             return result | {"preference": state.preference()}
 
-    def read_claude(self):
-        """Ask the Claude Code CLI at most once a minute.
+    def read_live_or_file(self, service, reader):
+        """Read from a provider plugin's live CLI, falling back to its snapshot file.
 
-        If the CLI is missing, use the plugin's file. If it fails, report the
-        failure and show the plugin's file only as a stale reading.
+        If the CLI is missing, use the snapshot file. If it fails, report the
+        failure and keep the newer of the last live reading or file as stale.
         """
-        if self.claude_cache and time.monotonic() - self.claude_cache[0] < CLAUDE_CACHE_SECONDS:
-            return self.claude_cache[1]
         try:
-            snapshot = claude_snapshot(self.claude)
+            snapshot = reader()
         except SourceError:
             try:
-                saved = read_source(self.data_dir, "claude-code")
+                saved = read_source(self.data_dir, service)
             except SourceError:
                 saved = None
-            known = self.previous.get("claude-code")
+            known = self.previous.get(service)
             if saved and (not known or saved["observed_at"] > known["observed_at"]):
-                self.previous["claude-code"] = saved
+                self.previous[service] = saved
             raise
         if snapshot is None:
-            return read_source(self.data_dir, "claude-code")
-        self.claude_cache = (time.monotonic(), snapshot)
+            return read_source(self.data_dir, service)
         return snapshot
+
+    def read_codex(self):
+        return read_source(self.data_dir, "codex", partial(codex_snapshot, self.codex))
+
+    def read_antigravity(self):
+        return self.read_live_or_file("antigravity", partial(antigravity_snapshot, self.antigravity))
+
+    def read_claude(self):
+        """Ask the Claude Code CLI at most once a minute."""
+        if self.claude_cache and time.monotonic() - self.claude_cache[0] < CLAUDE_CACHE_SECONDS:
+            return self.claude_cache[1]
+        def live():
+            snapshot = claude_snapshot(self.claude)
+            if snapshot is not None:
+                self.claude_cache = (time.monotonic(), snapshot)
+            return snapshot
+        return self.read_live_or_file("claude-code", live)
 
     def refresh(self, max_age=0):
         previous_result = self.result
@@ -81,12 +102,8 @@ class Dashboard:
                     return self.result
             services = []
             for key, name in SERVICES.items():
-                fallback = partial(codex_snapshot, self.codex) if key == "codex" else None
                 try:
-                    if key == "claude-code":
-                        snapshot = self.read_claude()
-                    else:
-                        snapshot = read_source(self.data_dir, key, fallback)
+                    snapshot = self.plugins[key]()
                     message = None
                     status = "available" if snapshot else "waiting"
                     self.previous[key] = snapshot
@@ -170,12 +187,12 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(json.dumps(self.server.dashboard.scheduled_refresh(manual)).encode("utf-8"), "application/json")
 
 
-def create_server(port, data_dir, codex=None, claude=None):
+def create_server(port, data_dir, codex=None, claude=None, antigravity=None):
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     server.local_hosts = {f"{host}:{server.server_port}" for host in ("127.0.0.1", "localhost")}
     if server.server_port == 80:
         server.local_hosts.update(("127.0.0.1", "localhost"))
-    server.dashboard = Dashboard(data_dir, codex, claude)
+    server.dashboard = Dashboard(data_dir, codex, claude, antigravity)
     return server
 
 
@@ -185,9 +202,10 @@ def main():
     parser.add_argument("--data-dir", type=Path, default=ROOT / "quota-data")
     parser.add_argument("--codex", help="path to the Codex executable")
     parser.add_argument("--claude", help="path to the Claude Code executable")
+    parser.add_argument("--antigravity", help="path to the Antigravity CLI (agy) executable")
     args = parser.parse_args()
 
-    with create_server(args.port, args.data_dir, args.codex, args.claude) as server:
+    with create_server(args.port, args.data_dir, args.codex, args.claude, args.antigravity) as server:
         print(f"Quota Dashboard: http://127.0.0.1:{server.server_port}", flush=True)
         try:
             server.serve_forever()

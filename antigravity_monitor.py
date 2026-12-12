@@ -1,4 +1,4 @@
-"""Antigravity quota collector for the local Quota Dashboard."""
+"""Antigravity quota provider plugin and CLI collector for Quota Dashboard."""
 
 import argparse
 from datetime import datetime, timezone
@@ -6,12 +6,16 @@ from http.client import HTTPConnection, HTTPException
 import json
 import math
 import os
-import sqlite3
 from pathlib import Path
+import shutil
+import sqlite3
+import subprocess
 import sys
 import tempfile
 import time
 from urllib.parse import urlsplit
+
+from providers import SourceError
 from refresh_schedule import schedule
 
 
@@ -19,6 +23,7 @@ ROOT = Path(__file__).resolve().parent
 DEFAULT_DATA_DIR = ROOT / "quota-data"
 SNAPSHOT_NAME = "antigravity.json"
 MAX_SNAPSHOT_BYTES = 16_384
+MAX_CLI_OUTPUT = 2_097_152
 QUOTA_SUMMARY_RPC_PATH = "/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary"
 USER_STATUS_RPC_PATH = "/exa.language_server_pb.LanguageServerService/GetUserStatus"
 RPC_PATH = QUOTA_SUMMARY_RPC_PATH
@@ -112,40 +117,66 @@ def pick_stricter(current, candidate):
     return current
 
 
+def extract_summary_groups(payload):
+    if not isinstance(payload, dict):
+        return None
+    command = payload.get("command")
+    if isinstance(command, dict):
+        data = command.get("data")
+        if isinstance(data, dict) and isinstance(data.get("groups"), list):
+            return data["groups"]
+    response = payload.get("response")
+    if isinstance(response, dict) and isinstance(response.get("groups"), list):
+        return response["groups"]
+    if isinstance(payload.get("groups"), list):
+        return payload["groups"]
+    return None
+
+
 def normalize_quota_summary(payload, observed_at=None, model_filter=None):
     now = int(time.time()) if observed_at is None else int(observed_at)
     if now <= 0:
         raise MonitorError("Invalid observation timestamp.")
 
-    container = payload.get("response") if isinstance(payload.get("response"), dict) else payload
-    groups = container.get("groups") if isinstance(container, dict) else None
-    if not isinstance(groups, list):
+    groups = extract_summary_groups(payload)
+    if groups is None:
         raise MonitorError("Antigravity quota summary is unavailable.")
 
     windows = {"five_hour": None, "weekly": None}
     for group in groups:
         if not isinstance(group, dict):
             continue
-        group_name = group.get("displayName")
+        group_labels = (group.get("displayName"), group.get("display_name"), group.get("description"))
         buckets = group.get("buckets")
         if not isinstance(buckets, list):
             continue
         for bucket in buckets:
             if not isinstance(bucket, dict):
                 continue
-            if not matches_text_filter(
-                (group_name, bucket.get("bucketId"), bucket.get("displayName")),
-                model_filter,
-            ):
+            bucket_labels = (
+                *group_labels,
+                bucket.get("id"),
+                bucket.get("bucketId"),
+                bucket.get("displayName"),
+                bucket.get("display_name"),
+                bucket.get("description"),
+            )
+            if not matches_text_filter(bucket_labels, model_filter):
                 continue
             raw_window = bucket.get("window")
             window_name = SUMMARY_WINDOWS.get(raw_window.lower()) if isinstance(raw_window, str) else None
             if window_name is None:
                 continue
-            used_percent = remaining_to_used_percent(bucket.get("remainingFraction"))
+            remaining = bucket.get("remaining_fraction")
+            if remaining is None:
+                remaining = bucket.get("remainingFraction")
+            used_percent = remaining_to_used_percent(remaining)
             if used_percent is None:
                 continue
-            resets_at = parse_iso_timestamp(bucket.get("resetTime"))
+            reset_raw = bucket.get("reset_time")
+            if reset_raw is None:
+                reset_raw = bucket.get("resetTime")
+            resets_at = parse_iso_timestamp(reset_raw)
             candidate = {"used_percent": used_percent, "resets_at": resets_at}
             windows[window_name] = pick_stricter(windows[window_name], candidate)
 
@@ -190,11 +221,63 @@ def normalize_user_status(payload, observed_at=None, model_filter=None):
 def normalize_antigravity(payload, observed_at=None, model_filter=None):
     if not isinstance(payload, dict):
         raise MonitorError("Antigravity returned an unexpected response.")
-    if "response" in payload or "groups" in payload:
+    if extract_summary_groups(payload) is not None:
         return normalize_quota_summary(payload, observed_at=observed_at, model_filter=model_filter)
     if "userStatus" in payload:
         return normalize_user_status(payload, observed_at=observed_at, model_filter=model_filter)
     raise MonitorError("Antigravity quota data is unavailable.")
+
+
+def find_agy(executable=None):
+    if executable:
+        return str(executable)
+    if os.name == "nt":
+        found = shutil.which("agy.exe") or shutil.which("agy")
+        if found:
+            return found
+        local_app_data = os.environ.get("LOCALAPPDATA")
+        if local_app_data:
+            candidate = Path(local_app_data) / "agy" / "bin" / "agy.exe"
+            if candidate.is_file():
+                return str(candidate)
+        return None
+    found = shutil.which("agy")
+    if found:
+        return found
+    candidate = Path.home() / ".local" / "bin" / "agy"
+    return str(candidate) if candidate.is_file() else None
+
+
+def antigravity_snapshot(executable=None, model_filter=None, timeout=30):
+    """Ask the Antigravity CLI (`agy usage --json`) for quota.
+
+    Returns None when the CLI is not installed.
+    """
+    binary = find_agy(executable)
+    if not binary:
+        return None
+    launch_options = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+    try:
+        with tempfile.TemporaryDirectory() as empty_directory:
+            result = subprocess.run(
+                [binary, "usage", "--json"],
+                cwd=empty_directory,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                timeout=timeout,
+                **launch_options,
+            )
+        if result.returncode != 0:
+            raise SourceError("Antigravity CLI did not report quota. Check your agy login and connection.")
+        payload = json.loads(result.stdout[:MAX_CLI_OUTPUT].decode("utf-8", "replace"))
+        return normalize_antigravity(payload, model_filter=model_filter)
+    except subprocess.TimeoutExpired:
+        raise SourceError("The Antigravity quota request timed out.") from None
+    except SourceError:
+        raise
+    except (MonitorError, OSError, ValueError, TypeError, KeyError, AttributeError):
+        raise SourceError("Could not read quota data from the Antigravity CLI.") from None
 
 
 def post_ls_rpc(ls_address, csrf_token, rpc_path, timeout=5.0):
@@ -264,11 +347,19 @@ def write_snapshot(data_dir, snapshot, filename=SNAPSHOT_NAME):
                 pass
 
 
-def collect_once(data_dir, ls_address=None, csrf_token=None, model_filter=None, timeout=5.0):
+def collect_once(data_dir, ls_address=None, csrf_token=None, model_filter=None, timeout=5.0, agy=None):
     address = ls_address if ls_address is not None else os.environ.get("ANTIGRAVITY_LS_ADDRESS")
     token = csrf_token if csrf_token is not None else os.environ.get("ANTIGRAVITY_CSRF_TOKEN")
-    payload = fetch_quota_payload(address, token, timeout=timeout)
-    snapshot = normalize_antigravity(payload, model_filter=model_filter)
+    if agy is not None or (not address and not token):
+        try:
+            snapshot = antigravity_snapshot(agy, model_filter=model_filter, timeout=max(timeout, 30.0))
+        except SourceError as error:
+            raise MonitorError(str(error)) from None
+        if snapshot is None:
+            raise MonitorError("ANTIGRAVITY_LS_ADDRESS is not set and the agy CLI was not found.")
+    else:
+        payload = fetch_quota_payload(address, token, timeout=timeout)
+        snapshot = normalize_antigravity(payload, model_filter=model_filter)
     write_snapshot(data_dir, snapshot)
     return snapshot
 
@@ -327,6 +418,11 @@ def build_parser():
         help="directory where antigravity.json is written (defaults to QUOTA_DASHBOARD_DATA_DIR or ./quota-data)",
     )
     parser.add_argument(
+        "--agy",
+        default=None,
+        help="path to the Antigravity CLI (agy) executable",
+    )
+    parser.add_argument(
         "--ls-address",
         default=None,
         help="local Antigravity language server host:port (defaults to ANTIGRAVITY_LS_ADDRESS)",
@@ -351,7 +447,7 @@ def build_parser():
         "--timeout",
         type=float,
         default=5.0,
-        help="HTTP request timeout in seconds (default: 5.0)",
+        help="request timeout in seconds (default: 5.0)",
     )
     parser.add_argument(
         "--hook",
@@ -386,6 +482,7 @@ def main(argv=None):
                         csrf_token=args.csrf_token,
                         model_filter=args.model_filter,
                         timeout=args.timeout,
+                        agy=args.agy,
                     )
                 except (MonitorError, OSError) as error:
                     print(f"Antigravity quota collection failed: {error}", file=sys.stderr, flush=True)
@@ -400,6 +497,7 @@ def main(argv=None):
             csrf_token=args.csrf_token,
             model_filter=args.model_filter,
             timeout=args.timeout,
+            agy=args.agy,
         )
     except (MonitorError, OSError) as error:
         print(f"Antigravity quota collection failed: {error}", file=sys.stderr)

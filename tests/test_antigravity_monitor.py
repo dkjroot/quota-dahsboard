@@ -3,13 +3,16 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import io
 import json
 from pathlib import Path
+import subprocess
 from threading import Thread
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 import antigravity_monitor as monitor
-from providers import read_snapshot
+from app import Dashboard
+from providers import SourceError, read_snapshot
 
 
 OBSERVED = int(datetime(2026, 12, 4, 12, 0, 0, tzinfo=timezone.utc).timestamp())
@@ -331,3 +334,142 @@ class AntigravityPublishTests(unittest.TestCase):
     def test_default_data_dir_respects_environment_variable(self):
         with patch.dict("antigravity_monitor.os.environ", {"QUOTA_DASHBOARD_DATA_DIR": str(self.data)}):
             self.assertEqual(monitor.default_data_dir(), self.data)
+
+
+class AntigravityCliPluginTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.data = Path(temporary.name)
+        self.cli_payload = {
+            "status": "completed",
+            "command": {
+                "data": {
+                    "groups": [
+                        {
+                            "description": "Gemini Models",
+                            "buckets": [
+                                {
+                                    "id": "gemini-weekly",
+                                    "window": "weekly",
+                                    "remaining_fraction": 0.75,
+                                    "reset_time": "2026-12-10T12:00:00Z",
+                                },
+                                {
+                                    "id": "gemini-5h",
+                                    "window": "5h",
+                                    "remaining_fraction": 0.6,
+                                    "reset_time": "2026-12-04T15:00:00Z",
+                                },
+                            ],
+                        },
+                        {
+                            "description": "Claude and GPT models",
+                            "buckets": [
+                                {"id": "3p-weekly", "window": "weekly", "remaining_fraction": 1},
+                                {"id": "3p-5h", "window": "5h", "remaining_fraction": 1},
+                            ],
+                        },
+                    ]
+                }
+            },
+        }
+
+    def test_normalizes_agy_usage_json_payload(self):
+        snapshot = monitor.normalize_antigravity(self.cli_payload, observed_at=OBSERVED)
+        self.assertEqual(snapshot, {
+            "observed_at": OBSERVED,
+            "windows": {
+                "five_hour": {"used_percent": 40, "resets_at": OBSERVED + 3 * 3600},
+                "weekly": {"used_percent": 25, "resets_at": OBSERVED + 6 * 86400},
+            },
+        })
+
+    def test_find_agy_checks_windows_localappdata_fallback(self):
+        agy_exe = self.data / "agy" / "bin" / "agy.exe"
+        agy_exe.parent.mkdir(parents=True)
+        agy_exe.write_bytes(b"")
+        with (
+            patch("antigravity_monitor.os", SimpleNamespace(name="nt", environ={"LOCALAPPDATA": str(self.data)})),
+            patch("antigravity_monitor.shutil.which", return_value=None),
+        ):
+            self.assertEqual(monitor.find_agy(), str(agy_exe))
+
+    def test_antigravity_snapshot_returns_none_when_cli_is_missing(self):
+        with patch("antigravity_monitor.find_agy", return_value=None):
+            self.assertIsNone(monitor.antigravity_snapshot())
+
+    def test_antigravity_snapshot_runs_agy_usage_json_in_throwaway_dir(self):
+        done = subprocess.CompletedProcess([], 0, json.dumps(self.cli_payload).encode("utf-8"))
+        with (
+            patch("antigravity_monitor.find_agy", return_value="agy.exe"),
+            patch("antigravity_monitor.subprocess.run", return_value=done) as run,
+            patch("antigravity_monitor.time.time", return_value=OBSERVED),
+        ):
+            snapshot = monitor.antigravity_snapshot()
+        self.assertEqual(run.call_args.args[0], ["agy.exe", "usage", "--json"])
+        self.assertNotEqual(Path(run.call_args.kwargs["cwd"]), Path.cwd())
+        self.assertEqual(snapshot["windows"]["five_hour"]["used_percent"], 40)
+        self.assertEqual(snapshot["windows"]["weekly"]["used_percent"], 25)
+
+    def test_antigravity_snapshot_timeout_and_failure_raise_source_error(self):
+        with (
+            patch("antigravity_monitor.find_agy", return_value="agy.exe"),
+            patch("antigravity_monitor.subprocess.run", side_effect=subprocess.TimeoutExpired("agy.exe", 5)),
+        ):
+            with self.assertRaisesRegex(SourceError, "timed out"):
+                monitor.antigravity_snapshot()
+        failed = subprocess.CompletedProcess([], 1, b"")
+        with (
+            patch("antigravity_monitor.find_agy", return_value="agy.exe"),
+            patch("antigravity_monitor.subprocess.run", return_value=failed),
+        ):
+            with self.assertRaisesRegex(SourceError, "did not report quota"):
+                monitor.antigravity_snapshot()
+
+    def test_dashboard_polls_antigravity_on_six_hour_schedule_and_manual_refresh(self):
+        live_one = {"observed_at": OBSERVED, "windows": {
+            "five_hour": {"used_percent": 15, "resets_at": OBSERVED + 3600},
+            "weekly": {"used_percent": 20, "resets_at": OBSERVED + 6 * 86400},
+        }}
+        live_two = {"observed_at": OBSERVED + 100, "windows": {
+            "five_hour": {"used_percent": 30, "resets_at": OBSERVED + 3600},
+            "weekly": {"used_percent": 25, "resets_at": OBSERVED + 6 * 86400},
+        }}
+        with (
+            patch("app.codex_snapshot", return_value=None),
+            patch("app.claude_snapshot", return_value=None),
+            patch("app.antigravity_snapshot", side_effect=[live_one, live_two]) as agy,
+            patch("time.time", return_value=OBSERVED) as clock,
+        ):
+            dashboard = Dashboard(self.data, None)
+            first = dashboard.scheduled_refresh()["services"][1]
+            self.assertEqual((first["status"], first["snapshot"]), ("available", live_one))
+            clock.return_value = OBSERVED + 21599
+            cached = dashboard.scheduled_refresh()["services"][1]
+            self.assertEqual(cached["snapshot"], live_one)
+            self.assertEqual(agy.call_count, 1)
+            manual = dashboard.scheduled_refresh(manual=True)["services"][1]
+            self.assertEqual(manual["snapshot"], live_two)
+            self.assertEqual(agy.call_count, 2)
+
+    def test_dashboard_antigravity_falls_back_to_file_and_reports_cli_failure_as_stale(self):
+        saved = {"observed_at": OBSERVED, "windows": {
+            "five_hour": {"used_percent": 12, "resets_at": None},
+            "weekly": {"used_percent": 8, "resets_at": None},
+        }}
+        (self.data / "antigravity.json").write_text(json.dumps(saved), encoding="utf-8")
+        with (
+            patch("app.codex_snapshot", return_value=None),
+            patch("app.claude_snapshot", return_value=None),
+            patch("app.antigravity_snapshot", return_value=None),
+        ):
+            service = Dashboard(self.data, None).refresh()["services"][1]
+            self.assertEqual((service["status"], service["snapshot"]), ("available", saved))
+        with (
+            patch("app.codex_snapshot", return_value=None),
+            patch("app.claude_snapshot", return_value=None),
+            patch("app.antigravity_snapshot", side_effect=SourceError("agy offline")),
+        ):
+            service = Dashboard(self.data, None).refresh()["services"][1]
+            self.assertEqual((service["status"], service["message"], service["snapshot"]), ("stale", "agy offline", saved))
