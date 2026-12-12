@@ -30,7 +30,7 @@ python3 app.py
 
 Open [the dashboard](http://127.0.0.1:8866) in your browser. **Auto-refresh** checks every six hours while the page is open. Pick a shorter interval and it will switch back to every six hours six hours after you picked it, even if you close the tab. **Off** stays off until you change it. Tabs reuse the last check while it's still within the selected interval. Click **Refresh** to check now.
 
-Use `--port` if you need a different port. The server listens on your own machine. With the dashboard closed, leaving the server running makes no quota requests on its own. The selected interval is saved in `quota-data/refresh-state.sqlite3` and shared by tabs, server restarts and the Antigravity monitor. Automatic checks reuse the saved result until the interval is up, even if an older tab asks more often. Failed checks wait for the same interval before trying again. **Off** stops automatic requests from both the dashboard and Antigravity hooks; **Refresh** still checks on demand. After updating, reload any open dashboard tabs to use the shared setting.
+Use `--port` if you need a different port. The server listens on your own machine. With the dashboard closed, leaving the server running makes no quota requests on its own. The selected interval is saved in `quota-data/refresh-state.sqlite3` and shared by tabs, server restarts and standalone Antigravity polling. Automatic checks reuse the saved result until the interval is up, even if an older tab asks more often. Failed checks wait for the same interval before trying again. **Off** stops automatic requests from both the dashboard and any standalone Antigravity monitor; **Refresh** still checks on demand. After updating, reload any open dashboard tabs to use the shared setting.
 
 ### Codex
 
@@ -83,7 +83,7 @@ On Windows, use `py -3` in place of `python` and forward slashes in the paths. T
 
 ### Plug in another monitor
 
-Have each monitor write its quota snapshot into `quota-data/` at the project root. Use `--data-dir` followed by a directory path to put them somewhere else. The dashboard rereads them on every check. Antigravity shows **Waiting for monitor** until its file appears. Claude Code is read live as described above, and its file is the fallback.
+Have each monitor write its quota snapshot into `quota-data/` at the project root. Use `--data-dir` followed by a directory path to put them somewhere else. The dashboard rereads them on every check. Antigravity and Claude Code are read live from their CLIs when installed, with their files as fallbacks (or showing **Waiting for monitor** if neither the CLI nor a file is available).
 
 | Service | Filename |
 | --- | --- |
@@ -125,9 +125,7 @@ If you have Node.js installed, run `node --test tests/test_refresh_schedule.js` 
 
 ## Independent privacy review (by Gemini Neon)
 
-This review was written before the shared refresh schedule was added. The scheduling and storage descriptions below have been updated, but the new code hasn't had another independent review.
-
-I read through every source file in the repository (`app.py`, `providers.py`, `antigravity_monitor.py`, `claude-code-plugin/scripts/quota_statusline.py`, `web/index.html`, `web/dashboard.js`, `web/styles.css`, `run.ps1`, and `run_tests.py`). Full disclosure up front: I also helped write the Antigravity monitor and plugin, so treat this as a code-level review of the current repo rather than a third-party audit.
+I read through every source file in the repository (`app.py`, `providers.py`, `refresh_schedule.py`, `antigravity_monitor.py`, `claude-code-plugin/scripts/quota_statusline.py`, `web/index.html`, `web/dashboard.js`, `web/styles.css`, `run.ps1`, and `run_tests.py`). Full disclosure up front: I also helped write the Antigravity provider plugin, so treat this as a code-level review of the current repo rather than a third-party audit.
 
 ### What the project does well
 
